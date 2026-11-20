@@ -189,6 +189,7 @@ impl Default for RetentionPolicy {
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Metadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     // Segment start => (published EOF, alternate compaction slot). Absence denotes legacy recovery.
@@ -2738,6 +2739,47 @@ mod tests {
             io::ErrorKind::InvalidInput
         );
         assert_eq!(journal.range().unwrap().high_water.0, 4);
+    }
+
+    #[test]
+    fn reopening_an_interrupted_tail_restores_the_committed_generation() {
+        let directory = Directory::new();
+        let mut journal = directory.open(RetentionPolicy::default());
+        let first = journal.append("a", 0, true, event("first")).unwrap();
+        let tail = directory.0.join("00000000000000000001.jsonl");
+        let committed = fs::read(&tail).unwrap();
+        INTERRUPT.set(Some("publish"));
+        assert_eq!(
+            journal
+                .append("a", 1, true, event("second"))
+                .unwrap_err()
+                .to_string(),
+            "publish"
+        );
+        drop(journal);
+        assert!(fs::metadata(&tail).unwrap().len() > committed.len() as u64);
+        let pending = directory.0.join("metadata.pending");
+        let prepared = directory.0.join("00000000000000000002.compact");
+        fs::write(&pending, b"{interrupted").unwrap();
+        fs::write(&prepared, b"{partial").unwrap();
+        let mut journal = directory.open(RetentionPolicy::default());
+        assert_eq!(
+            read(&journal, 0, None, 256, 4096).unwrap().records,
+            [first.clone()]
+        );
+        assert_eq!(fs::read(&tail).unwrap(), committed);
+        assert!(!pending.exists());
+        assert!(!prepared.exists());
+        let next = journal
+            .append("a", 2, false, event("replacement"))
+            .unwrap();
+        assert_eq!(next.cursor.position.0, 2);
+        journal.close().unwrap();
+        let journal = directory.open(RetentionPolicy::default());
+        assert_eq!(
+            read(&journal, 0, None, 256, 4096).unwrap().records,
+            [first, next]
+        );
     }
 
     #[test]
