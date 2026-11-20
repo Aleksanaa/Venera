@@ -316,3 +316,80 @@ impl Journal {
             .map_err(|error| invalid(&error.message))
     }
 }
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exact_page_budget_counts_gaps_commas_and_cursor_digits() {
+        let root = std::env::temp_dir().join(format!("venera-history-budget-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            root.join("metadata.json"),
+            br#"{"journal_id":"journal-a","high_water":8,"recent_boots":[]}"#,
+        )
+        .unwrap();
+        let policy = RetentionPolicy {
+            runtime_ms: 10,
+            ..Default::default()
+        };
+        let mut journal = Journal::open(&root, "journal-a", policy).unwrap();
+        let mut records = Vec::new();
+        for position in 9..=13 {
+            let startup = position % 2 == 0;
+            let record = journal
+                .append(
+                    "a",
+                    position,
+                    startup,
+                    HistoryEvent::Gap {
+                        gap: Gap {
+                            stream_id: "capture".into(),
+                            reason: "quoted\"\\\n\0".into(),
+                            count: None,
+                            first_seq: None,
+                            last_seq: None,
+                        },
+                    },
+                )
+                .unwrap();
+            if startup {
+                records.push(record);
+            }
+        }
+        journal.prune(24).unwrap();
+
+        let request = HistoryRead {
+            after: Some(HistoryCursor {
+                journal_id: "journal-a".into(),
+                position: DecimalU64(8),
+            }),
+            through: None,
+            limit: 256,
+        };
+        let gap = |position: &str| {
+            json!({"first":position,"last":position,"reason":"retention_expired"})
+        };
+        let expected = json!({
+            "range":{"journal_id":"journal-a","oldest":"10","high_water":"13"},
+            "next":{"journal_id":"journal-a","position":"13"},
+            "records":records,"missing":[gap("9"),gap("11"),gap("13")]
+        });
+        let exact = serde_json::to_vec(&expected).unwrap().len();
+        let mut partial = expected.clone();
+        partial["missing"] = json!([gap("9"), gap("11")]);
+        partial["next"]["position"] = json!("12");
+        for encoding in [HistoryEncoding::Compatibility, HistoryEncoding::Attribution] {
+            for (budget, want) in [(exact, &expected), (exact - 1, &partial)] {
+                assert_eq!(
+                    &journal.read_encoded(request.clone(), budget, encoding).unwrap(),
+                    want
+                );
+            }
+        }
+        journal.close().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}

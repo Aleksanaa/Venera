@@ -1721,7 +1721,7 @@ impl Journal {
             return Err(request_error("invalid history range"));
         }
         let budget = byte_budget.min(MAX_HISTORY_PAGE_BYTES);
-        let mut page = AttributionHistoryPage {
+        let page = AttributionHistoryPage {
             range: self.range()?,
             records: Vec::new(),
             missing: Vec::new(),
@@ -1731,79 +1731,99 @@ impl Journal {
             },
         };
         let mut encoded = self.encode_history_page(page.clone(), encoding)?;
-        if serde_json::to_vec(&encoded)?.len() > budget {
+        let mut page_bytes = serde_json::to_vec(&encoded)?.len();
+        if page_bytes > budget {
             return Err(request_error("history byte budget is too small for a page"));
         }
-        'segments: for (&key, segment) in &self.segments {
-            for entry in &segment.entries {
-                let position = entry.position;
-                if position <= after {
-                    continue;
+        let mut records = Vec::new();
+        let mut missing = Vec::new();
+        let mut next = after;
+        let mut entries = self
+            .segments
+            .iter()
+            .flat_map(|(&key, segment)| segment.entries.iter().map(move |entry| (key, entry)))
+            .filter(|(_, entry)| entry.position > after)
+            .take_while(|(_, entry)| entry.position <= through)
+            .peekable();
+        loop {
+            let last_missing = entries
+                .peek()
+                .map_or(through, |(_, entry)| entry.position - 1);
+            if next < last_missing {
+                let gap = serde_json::to_value(HistoryMissing {
+                    first: DecimalU64(next + 1),
+                    last: DecimalU64(last_missing),
+                    reason: "retention_expired".to_owned(),
+                })?;
+                if !Self::try_push_history_item(
+                    &mut missing,
+                    gap,
+                    &mut next,
+                    last_missing,
+                    &mut page_bytes,
+                    budget,
+                )? {
+                    break;
                 }
-                if position > through {
-                    break 'segments;
-                }
-                if position > page.next.position.0 + 1 {
-                    let mut candidate = page.clone();
-                    Self::push_missing(&mut candidate, position - 1);
-                    let value = self.encode_history_page(candidate.clone(), encoding)?;
-                    if serde_json::to_vec(&value)?.len() > budget {
-                        return Self::finish_page(encoded, page.next.position.0, after);
-                    }
-                    page = candidate;
-                    encoded = value;
-                }
-                if page.records.len() == request.limit as usize {
-                    return Ok(encoded);
-                }
-                // Stored lines are bounded and include provenance. Only the decoded
-                // record contributes to the response page.
-                let record = self.attribution_entry(key, entry)?;
-                let mut candidate = page.clone();
-                candidate.records.push(record);
-                candidate.next.position = DecimalU64(position);
-                let value = self.encode_history_page(candidate.clone(), encoding)?;
-                if serde_json::to_vec(&value)?.len() > budget {
-                    return Self::finish_page(encoded, page.next.position.0, after);
-                }
-                page = candidate;
-                encoded = value;
+            }
+            let Some((key, entry)) = entries.next() else {
+                break;
+            };
+            if records.len() == request.limit as usize {
+                break;
+            }
+            // Encode this record with the negotiated projection and revision validation.
+            let mut value = self.encode_history_page(
+                AttributionHistoryPage {
+                    records: vec![self.attribution_entry(key, entry)?],
+                    ..page.clone()
+                },
+                encoding,
+            )?;
+            let item = std::mem::take(&mut value["records"][0]);
+            if !Self::try_push_history_item(
+                &mut records,
+                item,
+                &mut next,
+                entry.position,
+                &mut page_bytes,
+                budget,
+            )? {
+                break;
             }
         }
-        if page.next.position.0 < through {
-            let mut candidate = page.clone();
-            Self::push_missing(&mut candidate, through);
-            let value = self.encode_history_page(candidate, encoding)?;
-            if serde_json::to_vec(&value)?.len() <= budget {
-                encoded = value;
-            } else {
-                return Self::finish_page(encoded, page.next.position.0, after);
-            }
+        if next == after && next < through {
+            return Err(request_error(
+                "history byte budget is too small for the next entry",
+            ));
         }
+        encoded["records"] = records.into();
+        encoded["missing"] = missing.into();
+        encoded["next"]["position"] = next.to_string().into();
         Ok(encoded)
     }
 
-    fn push_missing(page: &mut AttributionHistoryPage, last: u64) {
-        page.missing.push(HistoryMissing {
-            first: DecimalU64(page.next.position.0 + 1),
-            last: DecimalU64(last),
-            reason: "retention_expired".to_owned(),
-        });
-        page.next.position = DecimalU64(last);
-    }
-
-    fn finish_page(
-        page: serde_json::Value,
-        next: u64,
-        after: u64,
-    ) -> io::Result<serde_json::Value> {
-        if next == after {
-            Err(request_error(
-                "history byte budget is too small for the next entry",
-            ))
-        } else {
-            Ok(page)
+    fn try_push_history_item(
+        items: &mut Vec<serde_json::Value>,
+        item: serde_json::Value,
+        next: &mut u64,
+        position: u64,
+        page_bytes: &mut usize,
+        budget: usize,
+    ) -> io::Result<bool> {
+        // The envelope already includes the array brackets and cursor quotes.
+        let cursor_growth = position.max(1).ilog10() - (*next).max(1).ilog10();
+        let bytes = *page_bytes
+            + serde_json::to_vec(&item)?.len()
+            + usize::from(!items.is_empty())
+            + cursor_growth as usize;
+        if bytes > budget {
+            return Ok(false);
         }
+        items.push(item);
+        *page_bytes = bytes;
+        *next = position;
+        Ok(true)
     }
 
     pub fn prune(&mut self, now_ms: u64) -> io::Result<()> {
