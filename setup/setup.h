@@ -32,6 +32,7 @@ inline constexpr wchar_t kPanelName[] = L"Venera Display Control Panel";
 // An error to show the user: what failed, with the system's message for the error code.
 struct Failure {
     std::wstring message;
+    DWORD exit_code = ERROR_INSTALL_FAILURE;
 };
 [[noreturn]] void fail(const std::wstring& what, DWORD error);
 [[noreturn]] void fail(const std::wstring& what);
@@ -57,6 +58,8 @@ struct DriverPackage {
     bool ours() const;
 };
 
+enum class Presence { Absent, Present, Unknown };
+
 // What the installer needs to know about the system before it changes anything (system.cpp).
 struct SystemState {
     DWORD build = 0;
@@ -74,10 +77,12 @@ struct SystemState {
     std::vector<DriverPackage> packages;
     bool cert_exists = false;
     components::Observed components;
+    Presence transport_msi = Presence::Unknown;
 
     std::wstring summary() const;
 };
-SystemState inspect();
+SystemState inspect(bool diagnostics = true);
+void write_inspection(const std::wstring& path);
 std::vector<DriverPackage> gpu_packages();
 // Whether a device has kHardwareId among its hardware IDs.
 bool is_virtio_gpu(HDEVINFO set, SP_DEVINFO_DATA* dev);
@@ -87,9 +92,10 @@ using Progress = std::function<void(int percent, const std::wstring& step)>;
 
 // Component servicing reports whether Windows needs a restart and throws Failure on an incomplete step.
 bool install(const SystemState& state, const std::wstring& version, const Progress& progress,
-             const components::Plan& plan);
+             const components::Plan& plan, const std::wstring& frontend);
 bool viosock_available();
-bool viosock_ready();
+bool viosock_ready(bool diagnostics = true);
+inline constexpr wchar_t kViosockProductCode[] = L"{8613B23E-4728-46B4-B964-113B7A4C3CB2}";
 bool uninstall(const Progress& progress);
 // At the boot after an install (`/cleanup`): removes the packages the install replaced, once the device runs on ours.
 void cleanup();

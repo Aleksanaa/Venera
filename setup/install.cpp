@@ -567,11 +567,12 @@ std::vector<wchar_t> socket_property(HDEVINFO set, SP_DEVINFO_DATA& dev, DWORD p
     return value;
 }
 
-bool socket_controllers_ready()
+bool socket_controllers_ready(bool diagnostics)
 {
     HDEVINFO set = SetupDiGetClassDevsW(nullptr, L"PCI", nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
     if (set == INVALID_HANDLE_VALUE) {
-        log(L"VirtIO socket controller enumeration failed: " + error_text(GetLastError()));
+        if (diagnostics)
+            log(L"VirtIO socket controller enumeration failed: " + error_text(GetLastError()));
         return false;
     }
     std::vector<viosock::Controller> controllers;
@@ -590,7 +591,8 @@ bool socket_controllers_ready()
             if (ids.empty()) {
                 wchar_t instance[MAX_DEVICE_ID_LEN]{};
                 SetupDiGetDeviceInstanceIdW(set, &dev, instance, ARRAYSIZE(instance), nullptr);
-                log(format(L"VirtIO socket hardware ID query failed for PCI device %ls", instance));
+                if (diagnostics)
+                    log(format(L"VirtIO socket hardware ID query failed for PCI device %ls", instance));
                 enumeration_error = ERROR_INVALID_DATA;
                 break;
             }
@@ -605,14 +607,16 @@ bool socket_controllers_ready()
                                (status & DN_STARTED) != 0, problem});
         wchar_t instance[MAX_DEVICE_ID_LEN]{};
         SetupDiGetDeviceInstanceIdW(set, &dev, instance, ARRAYSIZE(instance), nullptr);
-        log(format(L"VirtIO socket controller %ls: hardware=%ls service=%ls driver=%ls status=0x%lx "
-                   L"problem=%lu query=%lu", instance, ids.data(), service.empty() ? L"" : service.data(),
-                   driver.empty() ? L"" : driver.data(), status, problem, static_cast<unsigned long>(cr)));
+        if (diagnostics)
+            log(format(L"VirtIO socket controller %ls: hardware=%ls service=%ls driver=%ls status=0x%lx "
+                       L"problem=%lu query=%lu", instance, ids.data(), service.empty() ? L"" : service.data(),
+                       driver.empty() ? L"" : driver.data(), status, problem, static_cast<unsigned long>(cr)));
     }
     SetupDiDestroyDeviceInfoList(set);
     bool ready = viosock::ready(controllers, enumeration_error == ERROR_NO_MORE_ITEMS);
-    log(format(L"VirtIO socket readiness: controllers=%zu enumeration=%lu ready=%u", controllers.size(),
-               enumeration_error, static_cast<unsigned>(ready)));
+    if (diagnostics)
+        log(format(L"VirtIO socket readiness: controllers=%zu enumeration=%lu ready=%u", controllers.size(),
+                   enumeration_error, static_cast<unsigned>(ready)));
     return ready;
 }
 
@@ -644,7 +648,7 @@ bool wsp_running(bool start)
     return running;
 }
 
-viosock::Provider socket_provider_state()
+viosock::Provider socket_provider_state(bool diagnostics)
 {
     viosock::Provider state{wsp_running(false), false, false};
     WSADATA data{};
@@ -678,16 +682,48 @@ viosock::Provider socket_provider_state()
         static_assert(sizeof(Address) == 12);
         state.listener_ready = bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0 &&
                 listen(socket, 1) == 0;
-        log(format(L"VirtIO socket provider: family=%d listener=%u error=%d", protocol.iAddressFamily,
-                   static_cast<unsigned>(state.listener_ready), state.listener_ready ? 0 : WSAGetLastError()));
+        if (diagnostics)
+            log(format(L"VirtIO socket provider: family=%d listener=%u error=%d", protocol.iAddressFamily,
+                       static_cast<unsigned>(state.listener_ready), state.listener_ready ? 0 : WSAGetLastError()));
         closesocket(socket);
     }
     WSACleanup();
     return state;
 }
 
-bool add_viosock(const std::wstring& dir)
+bool add_viosock(const std::wstring& dir, [[maybe_unused]] Presence registration)
 {
+#if defined(VENERA_HAS_VIOSOCK_MSI)
+    const auto msi = dir + L"\\viosock\\venera-viosock-0.1.302-x64.msi";
+    if (!fs::is_regular_file(msi))
+        fail(L"The VirtIO socket package is unavailable in this installer", ERROR_FILE_NOT_FOUND);
+    auto args = L"/i \"" + msi + L"\" /qn /norestart";
+    if (registration == Presence::Present)
+        args += L" REINSTALL=ALL REINSTALLMODE=vamus";
+    // Wait for Windows Installer to finish the transaction, including its rollback actions.
+    const auto exe = system_dir() + L"\\msiexec.exe";
+    auto command = L"\"" + exe + L"\" " + args;
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, nullptr, &startup, &process))
+        fail(L"Starting the VirtIO Socket Transport installer failed");
+    DWORD code = ERROR_INSTALL_FAILURE;
+    DWORD error = ERROR_SUCCESS;
+    if (WaitForSingleObject(process.hProcess, INFINITE) != WAIT_OBJECT_0 ||
+        !GetExitCodeProcess(process.hProcess, &code))
+        error = GetLastError();
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    if (error)
+        fail(L"Waiting for the VirtIO Socket Transport installer failed", error);
+    log(format(L"msiexec: %ls; exit code %lu", args.c_str(), code));
+    if (code != ERROR_SUCCESS && code != ERROR_SUCCESS_REBOOT_REQUIRED && code != ERROR_SUCCESS_REBOOT_INITIATED) {
+        const DWORD exit_code = code <= MAXWORD ? code : ERROR_INSTALL_FAILURE;
+        throw Failure{L"Installing the VirtIO socket package failed: " + error_text(code), exit_code};
+    }
+    return code != ERROR_SUCCESS || !viosock_ready();
+#elif defined(VENERA_HAS_VIOSOCK)
     const auto inf = dir + L"\\viosock\\viosock.inf";
     if (!fs::is_regular_file(inf))
         fail(L"The VirtIO socket package is unavailable in this installer", ERROR_FILE_NOT_FOUND);
@@ -699,6 +735,26 @@ bool add_viosock(const std::wstring& dir)
     if (!viosock::accepted(code, ready))
         fail(L"The VirtIO socket provider needs setup", ERROR_NOT_READY);
     return viosock::restart_required(code, ready);
+#else
+    fail(L"The VirtIO socket package is unavailable in this installer", ERROR_FILE_NOT_FOUND);
+#endif
+}
+
+bool service_viosock(const SystemState& state, const components::Plan& plan)
+{
+    if (!plan.transport_install || !state.components.transport_ready)
+        return plan.transport_install;
+#if defined(VENERA_HAS_VIOSOCK_MSI)
+    if (state.transport_msi == Presence::Present) {
+        const auto key = std::wstring(L"SOFTWARE\\Venera VirtIO Socket Transport\\") + kViosockProductCode;
+        DWORD size = 0;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), L"DriverPackage", RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY,
+                         nullptr, nullptr, &size) == ERROR_SUCCESS && size)
+            return true;
+    }
+#endif
+    log(L"Using the existing VirtIO socket transport");
+    return false;
 }
 
 // Earlier builds called the product vgd (and its settings key vgd3d12). Installing over one removes its uninstaller,
@@ -743,15 +799,16 @@ void set_dword(HKEY key, const wchar_t* name, DWORD value)
     RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value));
 }
 
-// Copies this executable to Program Files as the uninstaller, and lists the product in Apps & features.
-void register_product(const std::wstring& version, DWORD size_kb)
+// Copies the setup frontend to Program Files for maintenance and lists the product in Apps & features.
+void register_product(const std::wstring& version, DWORD size_kb, const std::wstring& frontend)
 {
     std::wstring dir = install_dir();
     std::wstring exe = dir + L"\\" + kSetupName;
     std::error_code ec;
     fs::create_directories(dir, ec);
-    if (!fs::equivalent(self_path(), exe, ec)) {
-        DWORD error = copy_uninstaller(self_path().c_str(), exe.c_str());
+    const auto source = frontend.empty() ? self_path() : frontend;
+    if (!fs::equivalent(source, exe, ec)) {
+        DWORD error = copy_uninstaller(source.c_str(), exe.c_str());
         if (error != ERROR_SUCCESS)
             fail(L"Copying the uninstaller to " + exe + L" failed", error);
     }
@@ -984,25 +1041,26 @@ void schedule_cleanup()
 
 bool viosock_available()
 {
-#ifdef VENERA_HAS_VIOSOCK
+#if defined(VENERA_HAS_VIOSOCK_MSI) || defined(VENERA_HAS_VIOSOCK)
     return true;
 #else
     return false;
 #endif
 }
 
-bool viosock_ready()
+bool viosock_ready(bool diagnostics)
 {
-    const bool controllers_ready = socket_controllers_ready();
-    return controllers_ready && viosock::ready(controllers_ready, socket_provider_state());
+    const bool controllers_ready = socket_controllers_ready(diagnostics);
+    return controllers_ready && viosock::ready(controllers_ready, socket_provider_state(diagnostics));
 }
 
 bool install(const SystemState& state, const std::wstring& version, const Progress& progress,
-             const components::Plan& plan)
+             const components::Plan& plan, const std::wstring& frontend)
 {
     pending_reboot = false;
     if (!plan.error.empty())
         fail(std::wstring(plan.error.begin(), plan.error.end()), ERROR_INVALID_PARAMETER);
+    const bool transport_install = service_viosock(state, plan);
     std::wstring dir = staging_dir();
     progress(5, L"Unpacking the driver package");
     std::vector<std::wstring> files = unpack(dir);
@@ -1026,13 +1084,13 @@ bool install(const SystemState& state, const std::wstring& version, const Progre
     };
     if (!state.components.installed)
         recorded = {true, false, false, false};
-    if (plan.graphics || plan.transport_install || plan.collector_install || plan.collector_remove) {
+    if (plan.graphics || transport_install || plan.collector_install || plan.collector_remove) {
         progress(10, L"Stopping the debug collector");
         stop_debug_service(false);
     }
-    if (plan.transport_install) {
+    if (transport_install) {
         progress(15, L"Installing the VirtIO socket package");
-        pending_reboot |= add_viosock(dir);
+        pending_reboot |= add_viosock(dir, state.transport_msi);
         recorded.transport = plan.selected.transport;
         save_selection();
     }
@@ -1070,7 +1128,8 @@ bool install(const SystemState& state, const std::wstring& version, const Progre
     }
 
     progress(80, L"Registering in Apps & features");
-    register_product(plan.graphics || state.installed_version.empty() ? version : state.installed_version, size_kb);
+    register_product(plan.graphics || state.installed_version.empty() ? version : state.installed_version, size_kb,
+                     frontend);
     progress(82, L"Removing what earlier vgd builds left");
     remove_old_vgd();
     if (plan.panel_install) {
@@ -1087,7 +1146,7 @@ bool install(const SystemState& state, const std::wstring& version, const Progre
     }
     recorded.panel = plan.selected.panel;
     save_selection();
-    if (plan.selected.collector && (plan.collector_install || plan.transport_install)) {
+    if (plan.selected.collector && (plan.collector_install || transport_install)) {
         progress(90, L"Installing the debug collector");
         if (collector.empty() && !state.device_inf.empty() && _wcsicmp(state.device_provider.c_str(), kProvider) == 0) {
             wchar_t stored[MAX_PATH];

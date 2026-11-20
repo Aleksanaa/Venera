@@ -45,10 +45,19 @@ installer() {
     -DCMAKE_TOOLCHAIN_FILE="$root/cmake/clang-cl-kmd.cmake" \
     -DVENERA_KMD_SIGN_PFX="$VENERA_KMD_SIGN_PFX"
   cmake --build build/kmd
+  mkdir -p build/release
+  local msi=venera-viosock-0.1.302-x64.msi
+  rm -f "build/release/$msi"
+  setup/viosock-msi/build.sh
+  if [[ ! -f build/release/$msi || ! -s build/release/$msi ]]; then
+    printf 'Standalone VirtIO socket MSI is missing or empty: build/release/%s\n' "$msi" >&2
+    exit 1
+  fi
   cmake -S . -B build/win -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake \
     -DVENERA_RELEASE="${VENERA_RELEASE:-OFF}" \
-    -DVENERA_VIOSOCK_DIR="$root/build/viosock/package"
+    -DVENERA_VIOSOCK_DIR= \
+    -DVENERA_VIOSOCK_MSI="$root/build/release/$msi"
   cmake --build build/win
   local version
   if [[ ! -s build/win/setup/version.txt ]]; then
@@ -60,7 +69,6 @@ installer() {
     echo 'Build version has an invalid format: build/win/setup/version.txt' >&2
     exit 1
   fi
-  mkdir -p build/release
   cp build/win/setup/venera-setup.exe "build/release/venera-setup-$version.exe"
   cp -f build/viosock/package/LICENSE.txt build/release/virtio-win-LICENSE.txt
   cp -f docs/third-party/viosock-LICENSE.txt docs/third-party/viosock-lib-LICENSE.txt build/release/
@@ -68,7 +76,7 @@ installer() {
   (
     cd build/release
     xorriso -as mkisofs -J -joliet-long -R -V VENERA \
-      -o "venera-setup-$version.iso" "venera-setup-$version.exe" \
+      -o "venera-setup-$version.iso" "venera-setup-$version.exe" "$msi" \
       virtio-win-LICENSE.txt viosock-LICENSE.txt viosock-lib-LICENSE.txt nlohmann-json-LICENSE.txt
   )
 }

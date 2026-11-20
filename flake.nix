@@ -39,8 +39,10 @@
           mingw32.buildPackages.binutils
           # Wraps the MinGW compilers when on PATH (icd/build.sh, CMakeLists.txt, cmake/meson.cmake).
           ccache
-          # Puts the installer on a disc image (.github/workflows/build.yml).
-          xorriso
+          # Builds the standalone MSI (wixl, msiinfo, msibuild) and the installer ISO.
+          msitools xorriso
+          # Compiles the setup wizard and renders its artwork.
+          nsis librsvg imagemagick
         ];
 
         # Every store path has the same mtime, so ccache's default check would miss a compiler update: hash the

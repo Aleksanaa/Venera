@@ -15,6 +15,7 @@
 
 #include <cstdarg>
 #include <cwchar>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <algorithm>
@@ -33,6 +34,7 @@ struct Options {
     bool silent = false, uninstall = false, test_signing = false, cleanup = false;
     bool modify = false, repair = false, has_components = false;
     components::Selection selected;
+    std::wstring frontend, inspection;
 };
 
 std::wstring version, build_id;
@@ -72,6 +74,7 @@ int run_work(const std::wstring& heading, const std::function<bool(const Progres
 {
     std::wstring error;
     bool restart = false;
+    DWORD failure_code = kFailed;
     if (wizard) {
         restart = wizard->run(heading, {}, work, error);
     } else {
@@ -79,6 +82,7 @@ int run_work(const std::wstring& heading, const std::function<bool(const Progres
             restart = work([](int, const std::wstring& step) { log(step); });
         } catch (const Failure& f) {
             error = f.message;
+            failure_code = f.exit_code;
             log(L"Failed: " + error);
         }
     }
@@ -86,7 +90,7 @@ int run_work(const std::wstring& heading, const std::function<bool(const Progres
         if (wizard && wizard->ask({heading, L"Log: " + log_path(), {}, L"Failed: " + error,
                                   {{kButtonPrimary, L"Retry"}, {IDCANCEL, L"Close"}}}) == kButtonPrimary)
             return run_work(heading, work, done_text);
-        return kFailed;
+        return failure_code;
     }
     log(done_text);
     if (wizard) {
@@ -209,7 +213,9 @@ int run_install(const Options& opts)
     if (!plan.error.empty())
         fail(std::wstring(plan.error.begin(), plan.error.end()), ERROR_INVALID_PARAMETER);
     if (!plan.graphics)
-        return run_work(L"Modifying Venera", [&s, plan](const Progress& p) { return install(s, version, p, plan); },
+        return run_work(L"Modifying Venera", [&s, &opts, plan](const Progress& p) {
+                            return install(s, version, p, plan, opts.frontend);
+                        },
                         L"Venera components are configured");
     if (!s.x64 || s.build < 22000)
         return blocked(s, L"Venera needs 64-bit Windows 11",
@@ -232,7 +238,7 @@ int run_install(const Options& opts)
     if (!w.empty())
         log(L"Warnings:" + w);
     return run_work(action == components::Action::Repair ? L"Repairing Venera" : L"Installing Venera " + version,
-                    [&s, plan](const Progress& p) { return install(s, version, p, plan); },
+                    [&s, &opts, plan](const Progress& p) { return install(s, version, p, plan, opts.frontend); },
                     L"Venera " + version + L" is installed");
 }
 
@@ -387,11 +393,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     version = resource_string(1);
     build_id = resource_string(2);
     Options opts;
-    bool invalid = false;
+    bool invalid = false, inspection = false;
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv)
+        return kFailed;
     for (int i = 1; i < argc; i++) {
-        std::wstring a = argv[i];
+        const std::wstring original = argv[i];
+        std::wstring a = original;
         std::transform(a.begin(), a.end(), a.begin(), [](wchar_t c) { return std::towlower(c); });
         if (_wcsicmp(a.c_str(), L"/S") == 0 || _wcsicmp(a.c_str(), L"/quiet") == 0)
             opts.silent = true;
@@ -401,7 +410,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             opts.modify = true;
         else if (a == L"/repair")
             opts.repair = true;
-        else if (a.rfind(L"/components=", 0) == 0) {
+        else if (a.starts_with(L"/frontend=")) {
+            invalid |= !opts.frontend.empty();
+            opts.frontend = original.substr(10);
+            invalid |= !std::filesystem::path(opts.frontend).is_absolute();
+        } else if (a.starts_with(L"/inspect=")) {
+            invalid |= inspection;
+            inspection = true;
+            opts.inspection = original.substr(9);
+            invalid |= !std::filesystem::path(opts.inspection).is_absolute();
+        } else if (a.rfind(L"/components=", 0) == 0) {
             const auto text = a.substr(12);
             invalid |= opts.has_components || !components::parse_selection(std::string(text.begin(), text.end()), opts.selected);
             opts.has_components = true;
@@ -427,10 +445,25 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     if (invalid || static_cast<int>(opts.uninstall) + static_cast<int>(opts.cleanup) +
             static_cast<int>(opts.modify) + static_cast<int>(opts.repair) > 1 ||
         (opts.has_components && (opts.uninstall || opts.cleanup || opts.repair)) ||
-        (opts.test_signing && (opts.uninstall || opts.cleanup))) {
-        if (!opts.silent)
+        (opts.test_signing && (opts.uninstall || opts.cleanup)) ||
+        (inspection && (opts.uninstall || opts.cleanup || opts.modify || opts.repair ||
+                        opts.has_components || opts.test_signing))) {
+        if (!opts.silent && !inspection)
             MessageBoxW(nullptr, L"Choose an installation task.", kTitle, MB_ICONINFORMATION);
         return ERROR_INVALID_PARAMETER;
+    }
+    if (inspection) {
+        try {
+            write_inspection(opts.inspection);
+            return kDone;
+        } catch (const Failure& f) {
+            return f.exit_code;
+        }
+    }
+    if (!opts.frontend.empty() && !opts.uninstall && !opts.cleanup) {
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(opts.frontend, error))
+            return ERROR_FILE_NOT_FOUND;
     }
     log(format(L"venera-setup %ls (%ls): %ls", version.c_str(), build_id.c_str(), GetCommandLineW()));
 
@@ -452,6 +485,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             code = opts.uninstall ? run_uninstall() : run_install(opts);
         }
     } catch (const Failure& f) {
+        code = f.exit_code;
         log(L"Failed: " + f.message);
         if (!opts.silent)
             MessageBoxW(nullptr, f.message.c_str(), kTitle, MB_ICONERROR);

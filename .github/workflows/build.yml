@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-# Builds everything the guest needs and packs it into the installer (venera-setup-<version>.exe), as README's build
-# steps do, and puts it on a disc image (.iso) as well. A tag v<x.y.z> also publishes both as a release; the tag has to match the project's VERSION
+# Builds the guest installer and standalone VirtIO socket MSI, then packages both on an ISO.
+# A tag v<x.y.z> publishes the EXE, MSI and ISO; the tag has to match the project's VERSION
 # (CMakeLists.txt), to which the build appends the commit count and hash.
 name: build
 
@@ -110,6 +110,7 @@ jobs:
           path: |
             build/release/venera-setup-${{ env.VERSION }}.exe
             build/release/venera-setup-${{ env.VERSION }}.iso
+            build/release/venera-viosock-0.1.302-x64.msi
             build/release/virtio-win-LICENSE.txt
             build/release/viosock-LICENSE.txt
             build/release/viosock-lib-LICENSE.txt
@@ -142,5 +143,7 @@ jobs:
             }
             END { if (cur != "") print cur }
           ' > notes.md
-          gh release create "$GITHUB_REF_NAME" "build/release/venera-setup-$VERSION.exe" "build/release/venera-setup-$VERSION.iso" build/release/virtio-win-LICENSE.txt build/release/viosock-LICENSE.txt build/release/viosock-lib-LICENSE.txt build/release/nlohmann-json-LICENSE.txt \
+          gh release create "$GITHUB_REF_NAME" "build/release/venera-setup-$VERSION.exe" "build/release/venera-setup-$VERSION.iso" \
+            build/release/venera-viosock-0.1.302-x64.msi \
+            build/release/virtio-win-LICENSE.txt build/release/viosock-LICENSE.txt build/release/viosock-lib-LICENSE.txt build/release/nlohmann-json-LICENSE.txt \
             --title "Venera $VERSION" --notes-file notes.md
