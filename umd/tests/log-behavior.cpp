@@ -91,12 +91,12 @@ int main(int argc, char** argv)
             log_init("venera_d3d11");
             logf(LogLevel::info, "first");
             file_available = true;
-            log_init("venera_d3d11");
+            log_init("venera_d3d12");
             logf(LogLevel::info, "second");
-            check(registrations == 1 && events.size() == 2 && number(events.back(), 16) == 2,
-                  "registration and sequence through file retry");
-            check(files == std::vector<std::string>{"12:34:56.789 venera_d3d11[123:456] I second\n"},
-                  "file output after retry");
+            check(events.size() == 2 && events.back().descriptor.Id == 5 && number(events.back(), 16) == 2,
+                  "ETW identity and sequence through file retry");
+            check(files == std::vector<std::string>{"12:34:56.789 venera_d3d12[123:456] I second\n"},
+                  "updated file label after retry");
             return 0;
         }
         if (std::strcmp(argv[1], "verbose-off") == 0) {
@@ -150,13 +150,20 @@ int main(int argc, char** argv)
     check(verbose(), "verbose setting");
     VENERA_VERBOSE("verbose %d", 9);
     check(number(events.back(), 16) == 65 && events.back().descriptor.Level == 5, "verbose event");
+    log_init("file-label");
     enabled = false;
     logf(LogLevel::warn, "fallback %d", 7);
-    const std::string expected = std::string("12:34:56.789 ") + component + "[123:456] W fallback 7\n";
+    const std::string expected = "12:34:56.789 file-label[123:456] W fallback 7\n";
     check(ods.empty() && files.size() == 66 && files.back() == expected, "file with capture disabled");
     enabled = true; write_result = 8;
     logf(LogLevel::warn, "fallback %d", 7);
     check(ods.empty() && files.size() == 67 && files.back() == expected, "file after EventWrite error");
+    const auto& fallback = events.back();
+    const size_t component_size = std::strlen(component) + 1;
+    check(fallback.descriptor.Id == id && fallback.bytes.size() == 24 + component_size + sizeof("fallback 7") &&
+          std::memcmp(fallback.bytes.data() + 24, component, component_size) == 0 &&
+          std::memcmp(fallback.bytes.data() + 24 + component_size, "fallback 7", sizeof("fallback 7")) == 0,
+          "ETW event identity and payload after file label update");
     write_result = 0;
     logf(LogLevel::info, "%s", std::string(2000, 'x').c_str());
     const auto& last = events.back();

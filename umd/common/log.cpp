@@ -17,8 +17,9 @@ namespace {
 std::mutex g_lock;
 HANDLE g_file = INVALID_HANDLE_VALUE;
 std::atomic<bool> g_verbose{false};
-const char* g_component = "venera";
-bool g_initialized = false;
+const char* g_file_component = "venera";
+bool g_etw_initialized = false;
+const char* g_etw_component = nullptr;
 USHORT g_event_id = 0;
 ULONGLONG g_process_created = 0;
 ULONGLONG g_sequence = 0;
@@ -42,21 +43,21 @@ ULONGLONG filetime_value(const FILETIME& t)
     return (static_cast<ULONGLONG>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
 }
 
-bool emit(LogLevel level, ULONGLONG timestamp, const char* body)
+void emit(LogLevel level, ULONGLONG timestamp, const char* body)
 {
     ++g_sequence;
     if (!g_registration.handle || !g_process_created || !g_event_id)
-        return false;
+        return;
     const EVENT_DESCRIPTOR event{g_event_id, 1, 0, static_cast<UCHAR>(2 + static_cast<int>(level)), 0, 0, 1};
     if (!EventEnabled(g_registration.handle, &event))
-        return false;
+        return;
     EVENT_DATA_DESCRIPTOR data[5];
     EventDataDescCreate(&data[0], &timestamp, sizeof(timestamp));
     EventDataDescCreate(&data[1], &g_process_created, sizeof(g_process_created));
     EventDataDescCreate(&data[2], &g_sequence, sizeof(g_sequence));
-    EventDataDescCreate(&data[3], g_component, static_cast<ULONG>(std::strlen(g_component) + 1));
+    EventDataDescCreate(&data[3], g_etw_component, static_cast<ULONG>(std::strlen(g_etw_component) + 1));
     EventDataDescCreate(&data[4], body, static_cast<ULONG>(std::strlen(body) + 1));
-    return EventWrite(g_registration.handle, &event, 5, data) == ERROR_SUCCESS;
+    EventWrite(g_registration.handle, &event, 5, data);
 }
 
 constexpr const char* kKey = "SOFTWARE\\Venera";
@@ -110,13 +111,14 @@ void log_file_beside(const char* name, const char* suffix)
 void log_init(const char* component)
 {
     std::lock_guard lock(g_lock);
-    if (!g_initialized) {
-        g_initialized = true;
+    g_file_component = component;
+    if (!g_etw_initialized) {
+        g_etw_initialized = true;
         if (std::strcmp(component, "venera_d3d11") == 0) {
-            g_component = "venera_d3d11";
+            g_etw_component = "venera_d3d11";
             g_event_id = 5;
         } else if (std::strcmp(component, "venera_d3d12") == 0) {
-            g_component = "venera_d3d12";
+            g_etw_component = "venera_d3d12";
             g_event_id = 6;
         }
         FILETIME created, exited, kernel, user;
@@ -160,7 +162,7 @@ void logf(LogLevel level, const char* fmt, ...)
     GetLocalTime(&t);
     char line[1120];
     std::snprintf(line, sizeof(line), "%02u:%02u:%02u.%03u %s[%lu:%lu] %s %s\n", t.wHour, t.wMinute, t.wSecond,
-                  t.wMilliseconds, g_component, GetCurrentProcessId(), GetCurrentThreadId(),
+                  t.wMilliseconds, g_file_component, GetCurrentProcessId(), GetCurrentThreadId(),
                   names[static_cast<int>(level)], body);
     emit(level, filetime_value(timestamp), body);
     if (g_file != INVALID_HANDLE_VALUE) {
