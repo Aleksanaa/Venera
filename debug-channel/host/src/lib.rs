@@ -108,12 +108,9 @@ fn run() -> Result<()> {
                     let database = match database {
                         Some(path) => path,
                         None => {
-                            let data = absolute_env("XDG_DATA_HOME")
-                                .or_else(|| absolute_env("HOME").map(|p| p.join(".local/share")))
-                                .ok_or("set XDG_DATA_HOME or specify --database")?;
-                            let dir = data.join("venera").join(&uuid);
-                            std::fs::create_dir_all(&dir)?;
-                            dir.join("history.db")
+                            let path = default_archive(uuid)?;
+                            std::fs::create_dir_all(path.parent().unwrap())?;
+                            path
                         }
                     };
                     (libvirt::Target::Domain { uuid, port }, database)
@@ -163,6 +160,12 @@ fn absolute_env(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
+}
+fn default_archive(uuid: libvirt_pure::FixedOpaque16) -> Result<PathBuf> {
+    let data = absolute_env("XDG_DATA_HOME")
+        .or_else(|| absolute_env("HOME").map(|p| p.join(".local/share")))
+        .ok_or("set XDG_DATA_HOME or specify --database")?;
+    Ok(data.join("venera").join(uuid.to_string()).join("history.db"))
 }
 fn default_control() -> PathBuf {
     absolute_env("XDG_RUNTIME_DIR")

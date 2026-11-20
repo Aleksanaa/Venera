@@ -4,7 +4,7 @@ The host service connects to a Windows guest over VirtIO sockets, saving guest l
 
 ## Build and Run
 
-From the repository, list the guests visible on the local libvirt system connection, then start collecting from one by name:
+For discovery by name, the host uses the local `qemu:///system` connection at `/run/libvirt/libvirt-sock-ro`. From the repository, list the guests visible to your account, then start collecting from one by name:
 
 ```sh
 nix run .#venera-debug-host -- list

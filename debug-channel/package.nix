@@ -1,4 +1,4 @@
-{ lib, rustPlatform, stdenvNoCC, runCommand, cacert, nodejs_22, yarn-berry, makeWrapper, libvirt, procps }:
+{ lib, rustPlatform, stdenvNoCC, runCommand, cacert, nodejs_22, yarn-berry, procps }:
 let
   yarnCache = runCommand "venera-debug-yarn-cache" {
     nativeBuildInputs = [ yarn-berry cacert ];
@@ -38,12 +38,10 @@ in rustPlatform.buildRustPackage {
   cargoBuildFlags = [ "-p" "venera-debug-host" ];
   cargoTestFlags = [ "-p" "venera-debug-host" ];
   buildFeatures = [ "venera-debug-host/web" ];
-  nativeBuildInputs = [ makeWrapper ];
   nativeCheckInputs = [ procps ];
   postInstall = ''
     mkdir -p $out/share/venera
     cp -r ${web} $out/share/venera/web
-    wrapProgram $out/bin/venera-debug-host --prefix PATH : ${lib.makeBinPath [ libvirt ]}
   '';
   meta.mainProgram = "venera-debug-host";
 }

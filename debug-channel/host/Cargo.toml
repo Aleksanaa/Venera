@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 libc = "0.2.191"
+libvirt-pure = "0.1.1"
+roxmltree = "0.21"
 serde = { workspace = true, optional = true }
 axum = { version = "0.8", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "signal", "macros", "time", "process", "io-util"] }
@@ -21,4 +23,5 @@ time = { version = "0.3", features = ["formatting", "parsing"] }
 web = ["dep:serde", "dep:axum", "dep:tokio-stream", "dep:tower-http"]
 
 [dev-dependencies]
+libvirt-xdr = "0.1.1"
 tempfile = "3"
