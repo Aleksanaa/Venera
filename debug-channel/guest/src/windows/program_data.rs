@@ -1,4 +1,4 @@
-//! Windows diagnostic directory provisioning; matches the contract in setup/program-data.h.
+//! Windows diagnostic directory provisioning and verification.
 
 use super::{wide, Handle};
 use std::{
@@ -461,6 +461,12 @@ impl Tree {
         self.directories.last().unwrap().0.join(HISTORY)
     }
 
+    pub(super) fn ensure_capture_directory(&self) -> io::Result<(PathBuf, Handle)> {
+        let path = self.directories.last().unwrap().0.join("DebugCapture");
+        let handle = required(self.diagnostic(&path, true)?, &path)?;
+        Ok((path, handle))
+    }
+
     /// Open a diagnostic leaf while pinning the ancestor chain. A missing probe is relative too.
     pub(super) fn diagnostic(&self, path: &Path, create: bool) -> io::Result<Option<Handle>> {
         let (parent, handle) = self.directories.last().unwrap();
@@ -523,8 +529,7 @@ fn check_contents(path: &Path, handle: &Handle) -> io::Result<()> {
 
 pub(super) fn capture_root() -> io::Result<PathBuf> {
     let tree = Tree::open()?;
-    let path = tree.directories.last().unwrap().0.join("DebugCapture");
-    required(tree.diagnostic(&path, true)?, &path)?;
+    let (path, _handle) = tree.ensure_capture_directory()?;
     Ok(path)
 }
 

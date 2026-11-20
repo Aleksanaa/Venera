@@ -10,10 +10,18 @@ pub const NAME: &str = "VeneraDebugGuest";
 
 pub fn prepare_history() -> io::Result<()> {
     let filetime = clock::filetime();
-    open_history(
+    let tree = program_data::Tree::open()?;
+    let _capture = tree.ensure_capture_directory()?;
+    crate::journal_recovery::open_with_directories(
+        &tree.history_path(),
         format!("{filetime}-{}", std::process::id()),
+        crate::journal::RetentionPolicy {
+            max_bytes: crate::capture_storage::JOURNAL_BYTES,
+            ..Default::default()
+        },
         filetime,
         clock::boot_id,
+        |path, create| tree.diagnostic(path, create),
     )?
     .journal
     .close()

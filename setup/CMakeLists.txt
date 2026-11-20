@@ -126,7 +126,7 @@ if(VENERA_VIOSOCK_MSI)
   target_compile_definitions(${engine} PRIVATE VENERA_HAS_VIOSOCK_MSI=1)
 endif()
 target_link_libraries(${engine} PRIVATE setupapi crypt32 cryptui wintrust ncrypt comctl32 shell32 shlwapi
-    ole32 uuid advapi32 ntdll cfgmgr32 ws2_32)
+    ole32 uuid advapi32 cfgmgr32 ws2_32)
 target_link_options(${engine} PRIVATE -municode -s -static -static-libgcc -static-libstdc++)
 
 if(VENERA_VIOSOCK_MSI)
