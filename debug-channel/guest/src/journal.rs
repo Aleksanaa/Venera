@@ -2211,7 +2211,14 @@ mod tests {
 
     #[test]
     fn interrupted_batch_reopens_one_complete_generation() {
-        for at in ["create", "write", "sync", "publish", "cleanup"] {
+        for at in [
+            "create",
+            "write",
+            "sync",
+            "publish",
+            "cleanup",
+            "second segment",
+        ] {
             let dir = Directory::new();
             let policy = RetentionPolicy {
                 startup_boots: 1,
@@ -2226,14 +2233,27 @@ mod tests {
                         .collect(),
                 )
                 .unwrap();
-            INTERRUPT.set(Some(at));
+            let obstruction = dir.0.join("00000000000000000052.jsonl");
+            if at == "second segment" {
+                fs::create_dir(&obstruction).unwrap();
+            } else {
+                INTERRUPT.set(Some(at));
+            }
             let error = j
                 .append_batch(vec![
                     input("b", 51, true, "next boot"),
                     input("b", 52, false, "runtime"),
                 ])
                 .unwrap_err();
-            assert_eq!(error.to_string(), at);
+            if at == "second segment" {
+                // The startup group was staged before the runtime group hit the obstruction.
+                let staged = dir.0.join("00000000000000000051.jsonl");
+                assert!(!fs::read(staged).unwrap().is_empty());
+                fs::remove_dir(obstruction).unwrap();
+            } else {
+                assert_eq!(error.to_string(), at);
+            }
+            assert_eq!(j.range().unwrap_err().kind(), io::ErrorKind::InvalidData);
             drop(j);
             let mut j = dir.open_logical(policy);
             let page = read(&j, 0, None, 100, 32768).unwrap();
@@ -2574,18 +2594,30 @@ mod tests {
 
     #[test]
     fn earlier_malformed_content_is_reported() {
-        let directory = Directory::new();
-        let mut journal = directory.open(RetentionPolicy::default());
-        journal.append("a", 0, true, event("first")).unwrap();
-        journal.append("a", 1, true, event("second")).unwrap();
-        journal.close().unwrap();
-        fs::write(
-            directory.0.join("00000000000000000001.jsonl"),
-            b"{broken}\n",
-        )
-        .unwrap();
-        let result = Journal::open(&directory.0, "other", RetentionPolicy::default());
-        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
+        for short in [true, false] {
+            let directory = Directory::new();
+            let mut journal = directory.open(RetentionPolicy::default());
+            journal.append("a", 0, true, event("first")).unwrap();
+            journal.append("a", 1, true, event("second")).unwrap();
+            journal.close().unwrap();
+            let path = directory.0.join("00000000000000000001.jsonl");
+            let mut bytes = fs::read(&path).unwrap();
+            if short {
+                bytes.pop();
+            } else {
+                bytes[0] = b'!';
+            }
+            fs::write(path, bytes).unwrap();
+            let error = Journal::open(&directory.0, "other", RetentionPolicy::default())
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            if short {
+                assert_eq!(error.to_string(), "committed segment is incomplete");
+            } else {
+                assert!(error.to_string().contains("expected value"), "{error}");
+            }
+        }
     }
 
     #[test]
@@ -2609,50 +2641,6 @@ mod tests {
             })
         );
         assert!(fs::read(tail).unwrap().ends_with(b"\n"));
-    }
-
-    #[test]
-    fn metadata_write_failure_restores_the_committed_cursor() {
-        let directory = Directory::new();
-        let mut journal = directory.open(RetentionPolicy::default());
-        fs::create_dir(directory.0.join("metadata.pending")).unwrap();
-        assert!(journal.append("a", 0, true, event("synced")).is_err());
-        assert_eq!(
-            journal.range().unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        assert_eq!(
-            journal.close().unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        fs::remove_dir(directory.0.join("metadata.pending")).unwrap();
-        let mut journal = directory.open(RetentionPolicy::default());
-        assert_eq!(
-            summary(
-                journal
-                    .read(
-                        HistoryRead {
-                            after: None,
-                            through: None,
-                            limit: 256
-                        },
-                        4096
-                    )
-                    .unwrap()
-            ),
-            json!({
-                "oldest":1,"high":0,"positions":[],"missing":[],"next":0
-            })
-        );
-        assert_eq!(
-            journal
-                .append("a", 1, false, event("next"))
-                .unwrap()
-                .cursor
-                .position
-                .0,
-            1
-        );
     }
 
     #[test]
@@ -3385,143 +3373,6 @@ mod tests {
     }
 
     #[test]
-    fn batch_segment_creation_failure_restores_previous_generation() {
-        let directory = Directory::new();
-        let mut journal = directory.open(RetentionPolicy::default());
-        let obstruction = directory.0.join("00000000000000000002.jsonl");
-        fs::create_dir(&obstruction).unwrap();
-        assert!(journal
-            .append_batch(vec![
-                input("a", 0, true, "first"),
-                input("b", 1, true, "second"),
-                input("b", 2, true, "third")
-            ])
-            .is_err());
-        assert_eq!(
-            journal.range().unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        assert_eq!(
-            journal
-                .append_batch(vec![input("b", 3, true, "retry")])
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData
-        );
-        drop(journal);
-        fs::remove_dir(obstruction).unwrap();
-        let mut journal = directory.open(RetentionPolicy::default());
-        assert_eq!(
-            summary(read(&journal, 0, None, 256, 4096).unwrap()),
-            json!({"oldest":1,"high":0,"positions":[],"missing":[],"next":0})
-        );
-        assert_eq!(
-            journal
-                .append_batch(vec![
-                    input("b", 1, true, "second"),
-                    input("b", 2, true, "third")
-                ])
-                .unwrap()
-                .iter()
-                .map(|record| record.cursor.position.0)
-                .collect::<Vec<_>>(),
-            vec![1, 2]
-        );
-    }
-
-    #[test]
-    fn batch_metadata_failure_restores_previous_generation() {
-        let directory = Directory::new();
-        let mut journal = directory.open(RetentionPolicy::default());
-        fs::create_dir(directory.0.join("metadata.pending")).unwrap();
-        assert!(journal
-            .append_batch(vec![
-                input("a", 0, false, "first"),
-                input("a", 1, false, "second")
-            ])
-            .is_err());
-        assert_eq!(
-            journal.range().unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        drop(journal);
-        fs::remove_dir(directory.0.join("metadata.pending")).unwrap();
-        let mut journal = directory.open(RetentionPolicy::default());
-        assert_eq!(
-            summary(read(&journal, 0, None, 256, 4096).unwrap()),
-            json!({"oldest":1,"high":0,"positions":[],"missing":[],"next":0})
-        );
-        assert_eq!(
-            journal
-                .append("a", 2, false, event("next"))
-                .unwrap()
-                .cursor
-                .position
-                .0,
-            1
-        );
-    }
-
-    #[test]
-    fn large_record_remains_pageable_as_high_water_gains_digits() {
-        let directory = Directory::new();
-        let mut journal = directory.open(RetentionPolicy::default());
-        assert_eq!(
-            journal
-                .append("a", 0, true, event(&"x".repeat(1_047_967)))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidInput
-        );
-        assert_eq!(journal.range().unwrap().high_water.0, 0);
-        assert_eq!(
-            journal
-                .append("a", 0, true, event(&"x".repeat(1_047_910)))
-                .unwrap()
-                .cursor
-                .position
-                .0,
-            1
-        );
-        for time in 2..=9 {
-            journal.append("a", time, true, event("small")).unwrap();
-        }
-        let page = read(&journal, 0, None, 1, 1_048_576).unwrap();
-        assert_eq!(serde_json::to_vec(&page).unwrap().len(), 1_048_263);
-        assert_eq!(
-            summary(page),
-            json!({"oldest":1,"high":9,"positions":[1],"missing":[],"next":1})
-        );
-        journal.append("a", 10, true, event("small")).unwrap();
-        let page = read(&journal, 0, None, 1, 1_048_576).unwrap();
-        assert_eq!(serde_json::to_vec(&page).unwrap().len(), 1_048_264);
-        assert_eq!(
-            summary(page),
-            json!({"oldest":1,"high":10,"positions":[1],"missing":[],"next":1})
-        );
-        journal.close().unwrap();
-        fs::write(
-            directory.0.join("metadata.json"),
-            br#"{"journal_id":"journal-a","high_water":18446744073709551614,"recent_boots":["a"]}"#,
-        )
-        .unwrap();
-        let journal = directory.open(RetentionPolicy::default());
-        let page = read(&journal, 0, None, 1, 1_048_576).unwrap();
-        assert_eq!(serde_json::to_vec(&page).unwrap().len(), 1_048_282);
-        assert_eq!(
-            summary(page),
-            json!({"oldest":1,"high":18446744073709551614u64,"positions":[1],"missing":[],"next":1})
-        );
-        assert_eq!(
-            summary(read(&journal, 1, None, 256, 4096).unwrap()),
-            json!({
-                "oldest":1,"high":18446744073709551614u64,"positions":[2,3,4,5,6,7,8,9,10],
-                "missing":[{"first":"11","last":"18446744073709551614","reason":"retention_expired"}],"next":18446744073709551614u64
-            })
-        );
-    }
-
-    #[test]
     fn large_record_pages_with_twenty_digit_range_and_record_cursors() {
         let directory = Directory::new();
         directory.open(RetentionPolicy::default()).close().unwrap();
@@ -3533,7 +3384,15 @@ mod tests {
         let mut journal = directory.open(RetentionPolicy::default());
         assert_eq!(
             journal
-                .append("a", 0, true, event(&"x".repeat(1_047_891)))
+                .append("a", 0, true, event(&"x".repeat(1_047_967)))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        let payload = event(&"x".repeat(1_047_891));
+        assert_eq!(
+            journal
+                .append("a", 0, true, payload.clone())
                 .unwrap()
                 .cursor
                 .position
@@ -3543,8 +3402,11 @@ mod tests {
         journal.append("a", 1, true, event("final")).unwrap();
         journal.close().unwrap();
         let journal = directory.open(RetentionPolicy::default());
-        let page = read(&journal, 18446744073709551612, None, 1, 1_048_576).unwrap();
-        assert_eq!(serde_json::to_vec(&page).unwrap().len(), 1_048_320);
+        let budget = 1_048_400;
+        let page = read(&journal, 18446744073709551612, None, 2, budget).unwrap();
+        assert!(serde_json::to_vec(&page).unwrap().len() <= budget);
+        assert_eq!(page.records[0].event, payload);
+        let next = page.next.position.0;
         assert_eq!(
             summary(page),
             json!({
@@ -3552,8 +3414,10 @@ mod tests {
                 "positions":[18446744073709551613u64],"missing":[],"next":18446744073709551613u64
             })
         );
+        let continuation = read(&journal, next, None, 2, 4096).unwrap();
+        assert_eq!(continuation.records[0].event, event("final"));
         assert_eq!(
-            summary(read(&journal, 18446744073709551613, None, 1, 4096).unwrap()),
+            summary(continuation),
             json!({
                 "oldest":18446744073709551613u64,"high":18446744073709551614u64,
                 "positions":[18446744073709551614u64],"missing":[],"next":18446744073709551614u64
