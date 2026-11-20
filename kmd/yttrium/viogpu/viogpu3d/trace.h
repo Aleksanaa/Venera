@@ -53,6 +53,15 @@
 
     void DebugPrintFuncSerial(const char *format, ...);
     void DebugPrintFuncKdPrint(const char *format, ...);
+#define DbgExpandArguments(...) __VA_ARGS__
+#define VIOGPU_DEBUG_PRINT(Level, MSG) \
+    do { \
+        if ((Level) <= nDebugLevel) { \
+            DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL, "VioGpu: " DbgExpandArguments MSG); \
+        } \
+    } while (0)
+#define DbgPrint(Level, MSG) VIOGPU_DEBUG_PRINT(Level, MSG)
+#define IfrDbgPrint(Level, MSG) VIOGPU_DEBUG_PRINT(Level, MSG)
 #define VioGpuDbgBreak()\
     if (KD_DEBUGGER_ENABLED && !KD_DEBUGGER_NOT_PRESENT && bBreakAlways) DbgBreakPoint();
 #define VIOGPU_TRACE_INIT(driver, regpath) InitializeDebugPrints(driver, regpath)

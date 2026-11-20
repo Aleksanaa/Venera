@@ -58,20 +58,14 @@ ULONG VioGpuIdr::GetId(VOID)
 
     id = (ULONG)InterlockedIncrement(&m_nextId) - 1;
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: [%s] id = %d\n", __FUNCTION__, id);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("[%s] id = %d\n", __FUNCTION__, id));
 
     return id;
 }
 
 VOID VioGpuIdr::PutId(_In_ ULONG id)
 {
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: [%s] id = %d\n", __FUNCTION__, id);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("[%s] id = %d\n", __FUNCTION__, id));
 }
 
 VOID VioGpuIdr::Close(VOID)

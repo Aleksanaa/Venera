@@ -149,10 +149,7 @@ virtio_gpu_formats ColorFormat(UINT format)
         case D3DDDIFMT_X8B8G8R8:
             return VIRTIO_GPU_FORMAT_R8G8B8X8_UNORM;
     }
-    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-    {
-        DbgPrint("VioGpu: ---> %s Unsupported color format %d\n", __FUNCTION__, format);
-    }
+    DbgPrint(TRACE_LEVEL_ERROR, ("---> %s Unsupported color format %d\n", __FUNCTION__, format));
     return VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM;
 }
 
@@ -164,10 +161,7 @@ VioGpuAdapter::VioGpuAdapter(_In_ DEVICE_OBJECT *pPhysicalDeviceObject)
 {
     PAGED_CODE();
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
     *((UINT *)&m_Flags) = 0;
     RtlZeroMemory(&m_DxgkInterface, sizeof(m_DxgkInterface));
     RtlZeroMemory(&m_DeviceInfo, sizeof(m_DeviceInfo));
@@ -213,19 +207,13 @@ VioGpuAdapter::VioGpuAdapter(_In_ DEVICE_OBJECT *pPhysicalDeviceObject)
     m_PageTableSegmentId = 0;
 #endif
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
 }
 
 VioGpuAdapter::~VioGpuAdapter(void)
 {
     PAGED_CODE();
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
 
     DestroyCursor();
     VioGpuAdapterClose();
@@ -243,10 +231,7 @@ BOOLEAN VioGpuAdapter::CheckHardware()
 
     NTSTATUS Status = STATUS_GRAPHICS_DRIVER_MISMATCH;
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
 
     PCI_COMMON_HEADER Header = {0};
     ULONG BytesRead;
@@ -260,16 +245,11 @@ BOOLEAN VioGpuAdapter::CheckHardware()
 
     if (!NT_SUCCESS(Status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: DxgkCbReadDeviceSpace failed with status 0x%X\n", Status);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR, ("DxgkCbReadDeviceSpace failed with status 0x%X\n", Status));
         return FALSE;
     }
-    if (nDebugLevel >= TRACE_LEVEL_INFORMATION)
-    {
-        DbgPrint("VioGpu: <--- %s VendorId = 0x%04X DeviceId = 0x%04X\n", __FUNCTION__, Header.VendorID, Header.DeviceID);
-    }
+    DbgPrint(TRACE_LEVEL_INFORMATION,
+             ("<--- %s VendorId = 0x%04X DeviceId = 0x%04X\n", __FUNCTION__, Header.VendorID, Header.DeviceID));
     if (Header.VendorID == REDHAT_PCI_VENDOR_ID && Header.DeviceID == 0x1050)
     {
         SetVgaDevice(Header.SubClass == PCI_SUBCLASS_VID_VGA_CTLR);
@@ -316,11 +296,9 @@ NTSTATUS VioGpuAdapter::AllocatePageTableSegment(void)
 
     if (m_pPageTableSegment == NULL)
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: %s could not reserve %u bytes of contiguous memory for page tables\n",
-                     __FUNCTION__, (UINT)VIOGPU_PAGE_TABLE_SEGMENT_SIZE);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR,
+                 ("%s could not reserve %u bytes of contiguous memory for page tables\n",
+                  __FUNCTION__, (UINT)VIOGPU_PAGE_TABLE_SEGMENT_SIZE));
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
@@ -335,11 +313,9 @@ NTSTATUS VioGpuAdapter::AllocatePageTableSegment(void)
     const bool bHasShmem = pShmemBar && m_VioDev.shmem_len;
     m_PageTableSegmentId = (bHasShmem ? 2 : 1) + 1;
 
-    if (nDebugLevel >= TRACE_LEVEL_INFORMATION)
-    {
-        DbgPrint("VioGpu: %s reserved %u bytes for page tables at physical %I64x\n",
-                 __FUNCTION__, (UINT)m_PageTableSegmentSize, m_PageTableSegmentPA.QuadPart);
-    }
+    DbgPrint(TRACE_LEVEL_INFORMATION,
+             ("%s reserved %u bytes for page tables at physical %I64x\n",
+              __FUNCTION__, (UINT)m_PageTableSegmentSize, m_PageTableSegmentPA.QuadPart));
 
     return STATUS_SUCCESS;
 }
@@ -386,29 +362,20 @@ NTSTATUS VioGpuAdapter::StartDevice(_In_ DXGK_START_INFO *pDxgkStartInfo,
     if (!CheckHardware())
     {
         Status = STATUS_NO_MEMORY;
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: StartDevice failed to allocate memory\n");
-        }
+        DbgPrint(TRACE_LEVEL_ERROR, ("StartDevice failed to allocate memory\n"));
         return Status;
     }
 
     Status = GetRegisterInfo();
     if (!NT_SUCCESS(Status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_WARNING)
-        {
-            DbgPrint("VioGpu: GetRegisterInfo failed with status 0x%X\n", Status);
-        }
+        DbgPrint(TRACE_LEVEL_WARNING, ("GetRegisterInfo failed with status 0x%X\n", Status));
     }
 
     Status = HWInit(m_DeviceInfo.TranslatedResourceList);
     if (!NT_SUCCESS(Status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: HWInit failed with status 0x%X\n", Status);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR, ("HWInit failed with status 0x%X\n", Status));
         return Status;
     }
 
@@ -420,10 +387,8 @@ NTSTATUS VioGpuAdapter::StartDevice(_In_ DXGK_START_INFO *pDxgkStartInfo,
     Status = AllocatePageTableSegment();
     if (!NT_SUCCESS(Status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: AllocatePageTableSegment failed with status 0x%X\n", Status);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR,
+                 ("AllocatePageTableSegment failed with status 0x%X\n", Status));
         return Status;
     }
 #endif
@@ -438,30 +403,21 @@ NTSTATUS VioGpuAdapter::StartDevice(_In_ DXGK_START_INFO *pDxgkStartInfo,
     Status = vidpn.Start(pNumberOfViews, pNumberOfChildren);
     if (!NT_SUCCESS(Status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_FATAL)
-        {
-            DbgPrint("VioGpu: VioGpuaVidPN::Start failed with status 0x%X\n", Status);
-        }
+        DbgPrint(TRACE_LEVEL_FATAL, ("VioGpuaVidPN::Start failed with status 0x%X\n", Status));
         VioGpuDbgBreak();
         return STATUS_UNSUCCESSFUL;
     }
 
     m_Flags.DriverStarted = TRUE;
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
     return STATUS_SUCCESS;
 }
 
 NTSTATUS VioGpuAdapter::StopDevice(VOID)
 {
     PAGED_CODE();
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<---> %s\n", __FUNCTION__));
     m_Flags.DriverStarted = FALSE;
     vidpn.StopVsyncTimer();
     StopWorkThread();
@@ -479,10 +435,7 @@ NTSTATUS VioGpuAdapter::DispatchIoRequest(_In_ ULONG VidPnSourceId, _In_ VIDEO_R
     PAGED_CODE();
     UNREFERENCED_PARAMETER(VidPnSourceId);
     UNREFERENCED_PARAMETER(pVideoRequestPacket);
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--> %s\n", __FUNCTION__));
 
     return STATUS_SUCCESS;
 }
@@ -545,15 +498,13 @@ NTSTATUS VioGpuAdapter::SetPowerState(_In_ ULONG HardwareUid,
 {
     PAGED_CODE();
 
-    if (nDebugLevel >= TRACE_LEVEL_FATAL)
-    {
-        DbgPrint("VioGpu: ---> %s HardwareUid = 0x%x ActionType = %s DevicePowerState = %s AdapterPowerState = %s\n",
-                 __FUNCTION__,
-                 HardwareUid,
-                 DbgPowerActionString(ActionType),
-                 DbgDevicePowerString(DevicePowerState),
-                 DbgDevicePowerString(m_AdapterPowerState));
-    }
+    DbgPrint(TRACE_LEVEL_FATAL,
+             ("---> %s HardwareUid = 0x%x ActionType = %s DevicePowerState = %s AdapterPowerState = %s\n",
+              __FUNCTION__,
+              HardwareUid,
+              DbgPowerActionString(ActionType),
+              DbgDevicePowerString(DevicePowerState),
+              DbgDevicePowerString(m_AdapterPowerState)));
 
     if (HardwareUid == DISPLAY_ADAPTER_HW_ID)
     {
@@ -564,10 +515,8 @@ NTSTATUS VioGpuAdapter::SetPowerState(_In_ ULONG HardwareUid,
             status = vidpn.AcquirePostDisplayOwnership();
             if (!NT_SUCCESS(status))
             {
-                if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                {
-                    DbgPrint("VioGpu: %s AcquirePostDisplayOwnership failed: 0x%x\n", __FUNCTION__, status);
-                }
+                DbgPrint(TRACE_LEVEL_ERROR,
+                         ("%s AcquirePostDisplayOwnership failed: 0x%x\n", __FUNCTION__, status));
                 return status;
             }
 
@@ -579,10 +528,8 @@ NTSTATUS VioGpuAdapter::SetPowerState(_In_ ULONG HardwareUid,
                 status = vidpn.SetVidPnSourceVisibility(&Visibility);
                 if (!NT_SUCCESS(status))
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s SetVidPnSourceVisibility failed: 0x%x\n", __FUNCTION__, status);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s SetVidPnSourceVisibility failed: 0x%x\n", __FUNCTION__, status));
                     return status;
                 }
             }
@@ -626,13 +573,11 @@ NTSTATUS VioGpuAdapter::SetPowerState(_In_ ULONG HardwareUid,
 
         if (!NT_SUCCESS(status))
         {
-            if (nDebugLevel >= TRACE_LEVEL_ERROR)
-            {
-                DbgPrint("VioGpu: %s failed to switch to %s: 0x%x\n",
-                         __FUNCTION__,
-                         DbgDevicePowerString(DevicePowerState),
-                         status);
-            }
+            DbgPrint(TRACE_LEVEL_ERROR,
+                     ("%s failed to switch to %s: 0x%x\n",
+                      __FUNCTION__,
+                      DbgDevicePowerString(DevicePowerState),
+                      status));
             return status;
         }
 
@@ -648,10 +593,7 @@ VioGpuAdapter::QueryChildRelations(_Out_writes_bytes_(ChildRelationsSize) DXGK_C
 {
     PAGED_CODE();
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
     VIOGPU_ASSERT(pChildRelations != NULL);
 
     ULONG ChildRelationsCount = (ChildRelationsSize / sizeof(DXGK_CHILD_DESCRIPTOR)) - 1;
@@ -670,10 +612,7 @@ VioGpuAdapter::QueryChildRelations(_Out_writes_bytes_(ChildRelationsSize) DXGK_C
         pChildRelations[ChildIndex].ChildUid = ChildIndex;
     }
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
     return STATUS_SUCCESS;
 }
 
@@ -681,10 +620,7 @@ NTSTATUS VioGpuAdapter::QueryChildStatus(_Inout_ DXGK_CHILD_STATUS *pChildStatus
 {
     PAGED_CODE();
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
 
     UNREFERENCED_PARAMETER(NonDestructiveOnly);
     VIOGPU_ASSERT(pChildStatus != NULL);
@@ -700,19 +636,14 @@ NTSTATUS VioGpuAdapter::QueryChildStatus(_Inout_ DXGK_CHILD_STATUS *pChildStatus
 
         case StatusRotation:
             {
-                if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                {
-                    DbgPrint("VioGpu: Child status being queried for StatusRotation even though D3DKMDT_MOA_NONE was reported");
-                }
+                DbgPrint(TRACE_LEVEL_ERROR,
+                         ("Child status being queried for StatusRotation even though D3DKMDT_MOA_NONE was reported"));
                 return STATUS_INVALID_PARAMETER;
             }
 
         default:
             {
-                if (nDebugLevel >= TRACE_LEVEL_WARNING)
-                {
-                    DbgPrint("VioGpu: Unknown pChildStatus->Type (0x%I64x) requested.", pChildStatus->Type);
-                }
+                DbgPrint(TRACE_LEVEL_WARNING, ("Unknown pChildStatus->Type (0x%I64x) requested.", pChildStatus->Type));
                 return STATUS_NOT_SUPPORTED;
             }
     }
@@ -722,10 +653,7 @@ NTSTATUS VioGpuAdapter::QueryDeviceDescriptor(_In_ ULONG ChildUid, _Inout_ DXGK_
 {
     PAGED_CODE();
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
 
     VIOGPU_ASSERT(pDeviceDescriptor != NULL);
     VIOGPU_ASSERT(ChildUid < MAX_CHILDREN);
@@ -744,10 +672,7 @@ NTSTATUS VioGpuAdapter::QueryDeviceDescriptor(_In_ ULONG ChildUid, _Inout_ DXGK_
         return STATUS_SUCCESS;
     }
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
     return STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA;
 }
 
@@ -756,10 +681,7 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
     PAGED_CODE();
 
     VIOGPU_ASSERT(pQueryAdapterInfo != NULL);
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
 
     switch (pQueryAdapterInfo->Type)
     {
@@ -767,13 +689,11 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
             {
                 if (pQueryAdapterInfo->OutputDataSize < FIELD_OFFSET(VIOGPU_ADAPTERINFO, AdapterLuid))
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: pQueryAdapterInfo->OutputDataSize (0x%u) is smaller than VIOGPU_ADAPTERINFO "
-                                 "without AdapterLuid (0x%u)\n",
-                                 pQueryAdapterInfo->OutputDataSize,
-                                 FIELD_OFFSET(VIOGPU_ADAPTERINFO, AdapterLuid));
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("pQueryAdapterInfo->OutputDataSize (0x%u) is smaller than VIOGPU_ADAPTERINFO "
+                              "without AdapterLuid (0x%u)\n",
+                              pQueryAdapterInfo->OutputDataSize,
+                              FIELD_OFFSET(VIOGPU_ADAPTERINFO, AdapterLuid)));
                     return STATUS_BUFFER_TOO_SMALL;
                 }
                 VIOGPU_ADAPTERINFO *info = (VIOGPU_ADAPTERINFO *)pQueryAdapterInfo->pOutputData;
@@ -804,23 +724,19 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
             {
                 if (!pQueryAdapterInfo->OutputDataSize)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: pQueryAdapterInfo->OutputDataSize (0x%u) is smaller than sizeof(DXGK_DRIVERCAPS) "
-                                 "(0x%u)\n",
-                                 pQueryAdapterInfo->OutputDataSize,
-                                 sizeof(DXGK_DRIVERCAPS));
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("pQueryAdapterInfo->OutputDataSize (0x%u) is smaller than sizeof(DXGK_DRIVERCAPS) "
+                              "(0x%u)\n",
+                              pQueryAdapterInfo->OutputDataSize,
+                              sizeof(DXGK_DRIVERCAPS)));
                     return STATUS_BUFFER_TOO_SMALL;
                 }
 
                 DXGK_DRIVERCAPS *pDriverCaps = (DXGK_DRIVERCAPS *)pQueryAdapterInfo->pOutputData;
-                if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                {
-                    DbgPrint("VioGpu: InterruptMessageNumber = %d, WDDMVersion = %d\n",
-                             pDriverCaps->InterruptMessageNumber,
-                             pDriverCaps->WDDMVersion);
-                }
+                DbgPrint(TRACE_LEVEL_ERROR,
+                         ("InterruptMessageNumber = %d, WDDMVersion = %d\n",
+                          pDriverCaps->InterruptMessageNumber,
+                          pDriverCaps->WDDMVersion));
                 RtlZeroMemory(pDriverCaps, pQueryAdapterInfo->OutputDataSize /*sizeof(DXGK_DRIVERCAPS)*/);
                 /*
                  * D3D12 needs WDDM 2.0.  Everything the D3D12 runtime asks of
@@ -914,30 +830,22 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
                 pDriverCaps->PointerCaps.Color = 1;
                 pDriverCaps->PointerCaps.MaskedColor = 1;
 
-                if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-                {
-                    DbgPrint("VioGpu: <--- %s Driver caps return\n", __FUNCTION__);
-                }
+                DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s Driver caps return\n", __FUNCTION__));
                 return STATUS_SUCCESS;
             }
         case DXGKQAITYPE_QUERYSEGMENT3:
             {
                 if (pQueryAdapterInfo->OutputDataSize < sizeof(DXGK_QUERYSEGMENTOUT3))
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: pQueryAdapterInfo->OutputDataSize (0x%u) is smaller than sizeof(DXGK_QUERYSEGMENTOUT) "
-                                 "(0x%u)\n",
-                                 pQueryAdapterInfo->OutputDataSize,
-                                 sizeof(DXGK_QUERYSEGMENTOUT));
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("pQueryAdapterInfo->OutputDataSize (0x%u) is smaller than sizeof(DXGK_QUERYSEGMENTOUT) "
+                              "(0x%u)\n",
+                              pQueryAdapterInfo->OutputDataSize,
+                              sizeof(DXGK_QUERYSEGMENTOUT)));
                     return STATUS_BUFFER_TOO_SMALL;
                 }
 
-                if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                {
-                    DbgPrint("VioGpu: QUERY SEG\n");
-                }
+                DbgPrint(TRACE_LEVEL_ERROR, ("QUERY SEG\n"));
                 DXGK_QUERYSEGMENTOUT3 *pSegmentInfo = (DXGK_QUERYSEGMENTOUT3 *)pQueryAdapterInfo->pOutputData;
                 ULONGLONG shmem_len = m_VioDev.shmem_len;
                 CPciBar *shmem_bar = m_PciResources.GetPciBar(m_VioDev.shmem_bar);
@@ -1001,29 +909,14 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
 
                     for (UINT i=0; i<segment_count; i++) 
                     {
-                        if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-                        {
-                            DbgPrint("VioGpu: %s pSegmentDesc[%d].BaseAddress=%llx\n", __FUNCTION__, i, pSegmentDesc[i].BaseAddress.QuadPart);
-                        }
-                        if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-                        {
-                            DbgPrint("VioGpu: %s pSegmentDesc[%d].CpuTranslatedAddress=%llx\n", __FUNCTION__, i, pSegmentDesc[i].CpuTranslatedAddress.QuadPart);
-                        }
-                        if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-                        {
-                            DbgPrint("VioGpu: %s pSegmentDesc[%d].Size=%zx\n", __FUNCTION__, i, pSegmentDesc[i].Size);
-                        }
-                        if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-                        {
-                            DbgPrint("VioGpu: %s pSegmentDesc[%d].Flags: Aperture=%u CpuVisible=%u CacheCoherent=%u DirectFlip=%u\n", __FUNCTION__, i, pSegmentDesc[i].Flags.Aperture, pSegmentDesc[i].Flags.CpuVisible, pSegmentDesc[i].Flags.CacheCoherent, pSegmentDesc[i].Flags.DirectFlip);
-                        }
+                        DbgPrint(TRACE_LEVEL_VERBOSE, ("%s pSegmentDesc[%d].BaseAddress=%llx\n", __FUNCTION__, i, pSegmentDesc[i].BaseAddress.QuadPart));
+                        DbgPrint(TRACE_LEVEL_VERBOSE, ("%s pSegmentDesc[%d].CpuTranslatedAddress=%llx\n", __FUNCTION__, i, pSegmentDesc[i].CpuTranslatedAddress.QuadPart));
+                        DbgPrint(TRACE_LEVEL_VERBOSE, ("%s pSegmentDesc[%d].Size=%zx\n", __FUNCTION__, i, pSegmentDesc[i].Size));
+                        DbgPrint(TRACE_LEVEL_VERBOSE, ("%s pSegmentDesc[%d].Flags: Aperture=%u CpuVisible=%u CacheCoherent=%u DirectFlip=%u\n", __FUNCTION__, i, pSegmentDesc[i].Flags.Aperture, pSegmentDesc[i].Flags.CpuVisible, pSegmentDesc[i].Flags.CacheCoherent, pSegmentDesc[i].Flags.DirectFlip));
                     }
                 }
                 
-                if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-                {
-                    DbgPrint("VioGpu: <--- %s Requested segments\n", __FUNCTION__);
-                }
+                DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s Requested segments\n", __FUNCTION__));
                 return STATUS_SUCCESS;
             }
 
@@ -1043,13 +936,11 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
                  */
                 if (pQueryAdapterInfo->OutputDataSize < sizeof(DXGK_QUERYSEGMENTOUT4))
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s OutputDataSize (%u) smaller than DXGK_QUERYSEGMENTOUT4 (%u)\n",
-                                 __FUNCTION__,
-                                 pQueryAdapterInfo->OutputDataSize,
-                                 (UINT)sizeof(DXGK_QUERYSEGMENTOUT4));
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s OutputDataSize (%u) smaller than DXGK_QUERYSEGMENTOUT4 (%u)\n",
+                              __FUNCTION__,
+                              pQueryAdapterInfo->OutputDataSize,
+                              (UINT)sizeof(DXGK_QUERYSEGMENTOUT4)));
                     return STATUS_BUFFER_TOO_SMALL;
                 }
 
@@ -1072,12 +963,10 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
 
                 if (pSegmentInfo->NbSegment != segment_count || !pSegmentInfo->pSegmentDescriptor)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s QUERYSEGMENT4 invalid fill buffer: count %u, expected %u, descriptors %p\n",
-                                 __FUNCTION__, pSegmentInfo->NbSegment, segment_count,
-                                 pSegmentInfo->pSegmentDescriptor);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s QUERYSEGMENT4 invalid fill buffer: count %u, expected %u, descriptors %p\n",
+                              __FUNCTION__, pSegmentInfo->NbSegment, segment_count,
+                              pSegmentInfo->pSegmentDescriptor));
                     return STATUS_INVALID_PARAMETER;
                 }
 
@@ -1088,11 +977,9 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
                 const SIZE_T stride = pSegmentInfo->SegmentDescriptorStride;
                 if (stride < required_descriptor_size || stride > MAXSIZE_T / segment_count)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s QUERYSEGMENT4 invalid descriptor stride %Iu: minimum %Iu, count %u\n",
-                                 __FUNCTION__, stride, required_descriptor_size, segment_count);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s QUERYSEGMENT4 invalid descriptor stride %Iu: minimum %Iu, count %u\n",
+                              __FUNCTION__, stride, required_descriptor_size, segment_count));
                     return STATUS_INVALID_PARAMETER;
                 }
 
@@ -1182,20 +1069,16 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
                      * aperture segments only and stays zero here. */
                     pSegPt->SystemMemoryEndAddress = m_PageTableSegmentSize;
 
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s page table segment is id %u, %u bytes at physical %I64x\n",
-                                 __FUNCTION__, m_PageTableSegmentId,
-                                 (UINT)m_PageTableSegmentSize, m_PageTableSegmentPA.QuadPart);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s page table segment is id %u, %u bytes at physical %I64x\n",
+                              __FUNCTION__, m_PageTableSegmentId,
+                              (UINT)m_PageTableSegmentSize, m_PageTableSegmentPA.QuadPart));
                 }
 
-                if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                {
-                    DbgPrint("VioGpu: %s filled %u segments at stride %u, output %u bytes\n",
-                             __FUNCTION__, segment_count, (UINT)stride,
-                             pQueryAdapterInfo->OutputDataSize);
-                }
+                DbgPrint(TRACE_LEVEL_ERROR,
+                         ("%s filled %u segments at stride %u, output %u bytes\n",
+                          __FUNCTION__, segment_count, (UINT)stride,
+                          pQueryAdapterInfo->OutputDataSize));
                 return STATUS_SUCCESS;
             }
 
@@ -1228,12 +1111,10 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
 
                 if (pQueryAdapterInfo->OutputDataSize < required)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s OutputDataSize (%u) smaller than the %u bytes "
-                                 "this query needs\n",
-                                 __FUNCTION__, pQueryAdapterInfo->OutputDataSize, required);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s OutputDataSize (%u) smaller than the %u bytes "
+                              "this query needs\n",
+                              __FUNCTION__, pQueryAdapterInfo->OutputDataSize, required));
                     return STATUS_BUFFER_TOO_SMALL;
                 }
 
@@ -1265,11 +1146,9 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
                 RtlZeroMemory(&pCaps->Flags, sizeof(pCaps->Flags));
                 pCaps->Flags.GpuMmuSupported = 1;
 
-                if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                {
-                    DbgPrint("VioGpu: %s execution nodes=%u render=%u paging=%u\n", __FUNCTION__,
-                             VIOGPU_EXECUTION_NODE_COUNT, VIOGPU_RENDER_NODE, VIOGPU_PAGING_NODE);
-                }
+                DbgPrint(TRACE_LEVEL_ERROR,
+                         ("%s execution nodes=%u render=%u paging=%u\n", __FUNCTION__,
+                          VIOGPU_EXECUTION_NODE_COUNT, VIOGPU_RENDER_NODE, VIOGPU_PAGING_NODE));
                 return STATUS_SUCCESS;
             }
 
@@ -1295,11 +1174,9 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
                 for (UINT node = 0; node < VIOGPU_EXECUTION_NODE_COUNT; ++node)
                     pPrecision[node].PrecisionBits = 64;
 
-                if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                {
-                    DbgPrint("VioGpu: %s history buffer precision 64 bits for %u nodes\n",
-                             __FUNCTION__, VIOGPU_EXECUTION_NODE_COUNT);
-                }
+                DbgPrint(TRACE_LEVEL_ERROR,
+                         ("%s history buffer precision 64 bits for %u nodes\n",
+                          __FUNCTION__, VIOGPU_EXECUTION_NODE_COUNT));
                 return STATUS_SUCCESS;
             }
 
@@ -1319,10 +1196,8 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
                 RtlZeroMemory(pQueryAdapterInfo->pOutputData,
                               sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION));
 
-                if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                {
-                    DbgPrint("VioGpu: %s display caps extension, none supported\n", __FUNCTION__);
-                }
+                DbgPrint(TRACE_LEVEL_ERROR,
+                         ("%s display caps extension, none supported\n", __FUNCTION__));
                 return STATUS_SUCCESS;
             }
 
@@ -1352,11 +1227,9 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
                  */
                 if (pQueryAdapterInfo->OutputDataSize < sizeof(DXGK_GPUMMUCAPS))
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s GPUMMUCAPS wants %u bytes, got %u\n", __FUNCTION__,
-                                 (UINT)sizeof(DXGK_GPUMMUCAPS), pQueryAdapterInfo->OutputDataSize);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s GPUMMUCAPS wants %u bytes, got %u\n", __FUNCTION__,
+                              (UINT)sizeof(DXGK_GPUMMUCAPS), pQueryAdapterInfo->OutputDataSize));
                     return STATUS_BUFFER_TOO_SMALL;
                 }
 
@@ -1369,11 +1242,9 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
                 pMmu->PageTableLevelCount = VIOGPU_PAGE_TABLE_LEVEL_COUNT;
                 pMmu->LeafPageTableSizeFor64KPagesInBytes = 0;
 
-                if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                {
-                    DbgPrint("VioGpu: %s gpummu caps: %u va bits, %u levels\n", __FUNCTION__,
-                             pMmu->VirtualAddressBitCount, pMmu->PageTableLevelCount);
-                }
+                DbgPrint(TRACE_LEVEL_ERROR,
+                         ("%s gpummu caps: %u va bits, %u levels\n", __FUNCTION__,
+                          pMmu->VirtualAddressBitCount, pMmu->PageTableLevelCount));
                 return STATUS_SUCCESS;
             }
 
@@ -1412,13 +1283,11 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
                     VIOGPU_PAGE_TABLE_ENTRY_COUNT * sizeof(VIOGPU_PAGE_TABLE_ENTRY);
                 pLevel->PageTableAlignmentInBytes = 0;
 
-                if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                {
-                    DbgPrint("VioGpu: %s page table level %u: %u index bits, %u bytes, segment %u\n",
-                             __FUNCTION__, pIn ? pIn->LevelIndex : 0,
-                             pLevel->PageTableIndexBitCount, pLevel->PageTableSizeInBytes,
-                             pLevel->PageTableSegmentId);
-                }
+                DbgPrint(TRACE_LEVEL_ERROR,
+                         ("%s page table level %u: %u index bits, %u bytes, segment %u\n",
+                          __FUNCTION__, pIn ? pIn->LevelIndex : 0,
+                          pLevel->PageTableIndexBitCount, pLevel->PageTableSizeInBytes,
+                          pLevel->PageTableSegmentId));
                 return STATUS_SUCCESS;
             }
 
@@ -1433,10 +1302,8 @@ NTSTATUS VioGpuAdapter::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO *pQ
                  * GPUMMUCAPS (13), PAGETABLELEVELDESC (14) - and this driver
                  * answers none of them.
                  */
-                if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                {
-                    DbgPrint("VioGpu: <--- %s unanswered query type %d\n", __FUNCTION__, pQueryAdapterInfo->Type);
-                }
+                DbgPrint(TRACE_LEVEL_ERROR,
+                         ("<--- %s unanswered query type %d\n", __FUNCTION__, pQueryAdapterInfo->Type));
                 return STATUS_NOT_SUPPORTED;
             }
     }
@@ -1467,10 +1334,7 @@ static NTSTATUS VioGpuCopyCapsetToUser(void *destination, const void *source, UL
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
-        if (nDebugLevel >= TRACE_LEVEL_FATAL)
-        {
-            DbgPrint("VioGpu: Failed to copy");
-        }
+        DbgPrint(TRACE_LEVEL_FATAL, ("Failed to copy"));
         return STATUS_INVALID_PARAMETER;
     }
     return STATUS_SUCCESS;
@@ -1556,10 +1420,7 @@ BOOLEAN VioGpuAdapter::UploadCursor(_In_ CONST DXGKARG_SETPOINTERSHAPE *pSetPoin
         VioGpuObj *obj = new (NonPagedPoolNx) VioGpuObj();
         if (!obj || !obj->Init(POINTER_SIZE * POINTER_SIZE * 4, &m_CursorSegment) || !vidpn.GpuObjectAttach(resid, obj))
         {
-            if (nDebugLevel >= TRACE_LEVEL_ERROR)
-            {
-                DbgPrint("VioGpu: <--- %s cannot create the cursor resource\n", __FUNCTION__);
-            }
+            DbgPrint(TRACE_LEVEL_ERROR, ("<--- %s cannot create the cursor resource\n", __FUNCTION__));
             ctrlQueue.DestroyResource(resid);
             resourceIdr.PutId(resid);
             delete obj;
@@ -1649,18 +1510,16 @@ NTSTATUS VioGpuAdapter::SetPointerShape(_In_ CONST DXGKARG_SETPOINTERSHAPE *pSet
 {
     PAGED_CODE();
 
-    if (nDebugLevel >= TRACE_LEVEL_INFORMATION)
-    {
-        DbgPrint("VioGpu: <--> %s flags = 0x%x %u x %u pitch = %u hot = (%u, %u) source = %u\n",
-                 __FUNCTION__,
-                 pSetPointerShape->Flags.Value,
-                 pSetPointerShape->Width,
-                 pSetPointerShape->Height,
-                 pSetPointerShape->Pitch,
-                 pSetPointerShape->XHot,
-                 pSetPointerShape->YHot,
-                 pSetPointerShape->VidPnSourceId);
-    }
+    DbgPrint(TRACE_LEVEL_INFORMATION,
+             ("<--> %s flags = 0x%x %u x %u pitch = %u hot = (%u, %u) source = %u\n",
+              __FUNCTION__,
+              pSetPointerShape->Flags.Value,
+              pSetPointerShape->Width,
+              pSetPointerShape->Height,
+              pSetPointerShape->Pitch,
+              pSetPointerShape->XHot,
+              pSetPointerShape->YHot,
+              pSetPointerShape->VidPnSourceId));
 
     RereadCursorSettings();
     // Shapes of the kinds the caps offer, that fit the resource; the converted kinds only on an unrotated display.
@@ -1708,16 +1567,14 @@ NTSTATUS VioGpuAdapter::SetPointerPosition(_In_ CONST DXGKARG_SETPOINTERPOSITION
 {
     PAGED_CODE();
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--> %s (%d, %d) flags = 0x%x source = %u hidden = %d\n",
-                 __FUNCTION__,
-                 pSetPointerPosition->X,
-                 pSetPointerPosition->Y,
-                 pSetPointerPosition->Flags.Value,
-                 pSetPointerPosition->VidPnSourceId,
-                 m_bCursorHidden);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE,
+             ("<--> %s (%d, %d) flags = 0x%x source = %u hidden = %d\n",
+              __FUNCTION__,
+              pSetPointerPosition->X,
+              pSetPointerPosition->Y,
+              pSetPointerPosition->Flags.Value,
+              pSetPointerPosition->VidPnSourceId,
+              m_bCursorHidden));
 
     if (pSetPointerPosition->VidPnSourceId != 0)
     {
@@ -1770,10 +1627,7 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
 
     VIOGPU_ASSERT(pEscape != NULL);
 
-    if (nDebugLevel >= TRACE_LEVEL_INFORMATION)
-    {
-        DbgPrint("VioGpu: <---> %s Flags = %d\n", __FUNCTION__, pEscape->Flags.Value);
-    }
+    DbgPrint(TRACE_LEVEL_INFORMATION, ("<---> %s Flags = %d\n", __FUNCTION__, pEscape->Flags.Value));
     PAGED_CODE();
     PVIOGPU_ESCAPE pVioGpuEscape = (PVIOGPU_ESCAPE)pEscape->pPrivateDriverData;
     NTSTATUS status = STATUS_SUCCESS;
@@ -1783,13 +1637,11 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
     const UINT requiredSize = sizeof(VIOGPU_ESCAPE);
     if (size < requiredSize)
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: %s buffer too small %u, should be at least %u\n",
-                     __FUNCTION__,
-                     pEscape->PrivateDriverDataSize,
-                     requiredSize);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR,
+                 ("%s buffer too small %u, should be at least %u\n",
+                  __FUNCTION__,
+                  pEscape->PrivateDriverDataSize,
+                  requiredSize));
         return STATUS_INVALID_BUFFER_SIZE;
     }
 
@@ -1810,13 +1662,11 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 size = sizeof(ULONG);
                 if (pVioGpuEscape->DataLength < size)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s buffer too small %d, should be at least %d\n",
-                                 __FUNCTION__,
-                                 pVioGpuEscape->DataLength,
-                                 size);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s buffer too small %d, should be at least %d\n",
+                              __FUNCTION__,
+                              pVioGpuEscape->DataLength,
+                              size));
                     return STATUS_INVALID_BUFFER_SIZE;
                 }
                 pVioGpuEscape->Id = m_Id;
@@ -1827,13 +1677,11 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 size = sizeof(VIOGPU_DISP_MODE);
                 if (pVioGpuEscape->DataLength < size)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s buffer too small %d, should be at least %d\n",
-                                 __FUNCTION__,
-                                 pVioGpuEscape->DataLength,
-                                 size);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s buffer too small %d, should be at least %d\n",
+                              __FUNCTION__,
+                              pVioGpuEscape->DataLength,
+                              size));
                     return STATUS_INVALID_BUFFER_SIZE;
                 }
                 vidpn.EscapeCustomResoulution(&pVioGpuEscape->Resolution);
@@ -1844,31 +1692,23 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 size = sizeof(VIOGPU_CAPSET_REQ);
                 if (pVioGpuEscape->DataLength < size)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s buffer too small %d, should be at least %d\n",
-                                 __FUNCTION__,
-                                 pVioGpuEscape->DataLength,
-                                 size);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s buffer too small %d, should be at least %d\n",
+                              __FUNCTION__,
+                              pVioGpuEscape->DataLength,
+                              size));
                     return STATUS_INVALID_BUFFER_SIZE;
                 }
 
                 if (!(m_supportedCapsetIDs & (1ull << pVioGpuEscape->Capset.CapsetId)))
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s capset id is not supported\n", __FUNCTION__);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR, ("%s capset id is not supported\n", __FUNCTION__));
                     return STATUS_INVALID_PARAMETER_1;
                 }
                 CAPSET_INFO *pCapsetInfo = &m_capsetInfos[pVioGpuEscape->Capset.CapsetId];
                 if (pCapsetInfo->max_version < pVioGpuEscape->Capset.Version)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s capset version is too low\n", __FUNCTION__);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR, ("%s capset version is too low\n", __FUNCTION__));
                     return STATUS_INVALID_PARAMETER_2;
                 };
 
@@ -1898,23 +1738,18 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 size = sizeof(VIOGPU_RES_INFO_REQ);
                 if (pVioGpuEscape->DataLength < size)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s buffer too small %d, should be at least %d\n",
-                                 __FUNCTION__,
-                                 pVioGpuEscape->DataLength,
-                                 size);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s buffer too small %d, should be at least %d\n",
+                              __FUNCTION__,
+                              pVioGpuEscape->DataLength,
+                              size));
                     return STATUS_INVALID_BUFFER_SIZE;
                 }
                 VioGpuAllocationReference allocationReference(this, pVioGpuEscape->ResourceInfo.ResHandle);
                 VioGpuAllocation *allocation = allocationReference.Get();
                 if (allocation == NULL)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s ivalid handle\n", __FUNCTION__);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR, ("%s ivalid handle\n", __FUNCTION__));
                     return STATUS_INVALID_PARAMETER;
                 }
 
@@ -1927,13 +1762,11 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 size = sizeof(VIOGPU_RES_ATTACH_WAIT_REQ);
                 if (pVioGpuEscape->DataLength < size)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s buffer too small %d, should be at least %d\n",
-                                 __FUNCTION__,
-                                 pVioGpuEscape->DataLength,
-                                 size);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s buffer too small %d, should be at least %d\n",
+                              __FUNCTION__,
+                              pVioGpuEscape->DataLength,
+                              size));
                     return STATUS_INVALID_BUFFER_SIZE;
                 }
 
@@ -1941,46 +1774,34 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 VioGpuAllocation *allocation = allocationReference.Get();
                 if (allocation == NULL)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s invalid attach-wait handle\n", __FUNCTION__);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR, ("%s invalid attach-wait handle\n", __FUNCTION__));
                     return STATUS_INVALID_PARAMETER;
                 }
 
                 VioGpuDevice *device = reinterpret_cast<VioGpuDevice *>(pEscape->hDevice);
                 if (device == NULL)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s attach-wait without device context\n", __FUNCTION__);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR, ("%s attach-wait without device context\n", __FUNCTION__));
                     return STATUS_INVALID_PARAMETER;
                 }
                 if (!virtio_is_feature_enabled(m_u64GuestFeatures, VIRTIO_GPU_F_CONTEXT_INIT))
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s attach-wait requires negotiated CONTEXT_INIT\n", __FUNCTION__);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s attach-wait requires negotiated CONTEXT_INIT\n", __FUNCTION__));
                     return STATUS_NOT_SUPPORTED;
                 }
                 if (!device->IsContextCreated())
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s attach-wait before context creation ctx_id=0x%x\n",
-                                 __FUNCTION__, device->GetId());
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s attach-wait before context creation ctx_id=0x%x\n",
+                              __FUNCTION__, device->GetId()));
                     return STATUS_DEVICE_NOT_READY;
                 }
                 if (!device->IsVenusContext())
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s attach-wait requires a Venus context ctx_id=0x%x capset=0x%x\n",
-                                 __FUNCTION__, device->GetId(), device->GetCapsetId());
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s attach-wait requires a Venus context ctx_id=0x%x capset=0x%x\n",
+                              __FUNCTION__, device->GetId(), device->GetCapsetId()));
                     return STATUS_NOT_SUPPORTED;
                 }
 
@@ -1989,11 +1810,9 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                     status = allocation->EnsureBlobCreatedAndWait(device->GetId());
                     if (!NT_SUCCESS(status))
                     {
-                        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                        {
-                            DbgPrint("VioGpu: %s attach-wait blob create failed status=0x%x res_id=0x%x ctx_id=0x%x\n",
-                                     __FUNCTION__, status, allocation->GetId(), device->GetId());
-                        }
+                        DbgPrint(TRACE_LEVEL_ERROR,
+                                 ("%s attach-wait blob create failed status=0x%x res_id=0x%x ctx_id=0x%x\n",
+                                  __FUNCTION__, status, allocation->GetId(), device->GetId()));
                         return status;
                     }
                 }
@@ -2002,11 +1821,9 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 status = ctrlQueue.CtxResourceWait(device->GetId(), allocation->GetId());
                 if (!NT_SUCCESS(status))
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s attach-wait failed status=0x%x res_id=0x%x ctx_id=0x%x\n",
-                                 __FUNCTION__, status, allocation->GetId(), device->GetId());
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s attach-wait failed status=0x%x res_id=0x%x ctx_id=0x%x\n",
+                              __FUNCTION__, status, allocation->GetId(), device->GetId()));
                 }
                 break;
             }
@@ -2015,23 +1832,18 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 size = sizeof(VIOGPU_RES_BUSY_REQ);
                 if (pVioGpuEscape->DataLength < size)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s buffer too small %d, should be at least %d\n",
-                                 __FUNCTION__,
-                                 pVioGpuEscape->DataLength,
-                                 size);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s buffer too small %d, should be at least %d\n",
+                              __FUNCTION__,
+                              pVioGpuEscape->DataLength,
+                              size));
                     return STATUS_INVALID_BUFFER_SIZE;
                 }
                 VioGpuAllocationReference allocationReference(this, pVioGpuEscape->ResourceBusy.ResHandle);
                 VioGpuAllocation *allocation = allocationReference.Get();
                 if (allocation == NULL)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s ivalid handle\n", __FUNCTION__);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR, ("%s ivalid handle\n", __FUNCTION__));
                     return STATUS_INVALID_PARAMETER;
                 }
                 status = allocation->EscapeResourceBusy(&pVioGpuEscape->ResourceBusy);
@@ -2043,23 +1855,18 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 size = sizeof(VIOGPU_RES_MAP_BLOB_REQ);
                 if (pVioGpuEscape->DataLength < size)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s buffer too small %d, should be at least %d\n",
-                                 __FUNCTION__,
-                                 pVioGpuEscape->DataLength,
-                                 size);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s buffer too small %d, should be at least %d\n",
+                              __FUNCTION__,
+                              pVioGpuEscape->DataLength,
+                              size));
                     return STATUS_INVALID_BUFFER_SIZE;
                 }
                 VioGpuAllocationReference allocationReference(this, pVioGpuEscape->ResourceMapBlob.ResHandle);
                 VioGpuAllocation *allocation = allocationReference.Get();
                 if (allocation == NULL)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s invalid handle\n", __FUNCTION__);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR, ("%s invalid handle\n", __FUNCTION__));
                     return STATUS_INVALID_HANDLE;
                 }
 
@@ -2072,23 +1879,18 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 size = sizeof(VIOGPU_RES_UNMAP_BLOB_REQ);
                 if (pVioGpuEscape->DataLength < size)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s buffer too small %d, should be at least %d\n",
-                                 __FUNCTION__,
-                                 pVioGpuEscape->DataLength,
-                                 size);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s buffer too small %d, should be at least %d\n",
+                              __FUNCTION__,
+                              pVioGpuEscape->DataLength,
+                              size));
                     return STATUS_INVALID_BUFFER_SIZE;
                 }
                 VioGpuAllocationReference allocationReference(this, pVioGpuEscape->ResourceUnmapBlob.ResHandle);
                 VioGpuAllocation *allocation = allocationReference.Get();
                 if (allocation == NULL)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s invalid handle\n", __FUNCTION__);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR, ("%s invalid handle\n", __FUNCTION__));
                     return STATUS_INVALID_PARAMETER;
                 }
 
@@ -2101,23 +1903,18 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 size = sizeof(VIOGPU_RES_SET_SCANOUT_BLOB_REQ);
                 if (pVioGpuEscape->DataLength < size)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s buffer too small %d, should be at least %d\n",
-                                 __FUNCTION__,
-                                 pVioGpuEscape->DataLength,
-                                 size);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s buffer too small %d, should be at least %d\n",
+                              __FUNCTION__,
+                              pVioGpuEscape->DataLength,
+                              size));
                     return STATUS_INVALID_BUFFER_SIZE;
                 }
                 VioGpuAllocationReference allocationReference(this, pVioGpuEscape->ResourceSetScanoutBlob.ResHandle);
                 VioGpuAllocation *allocation = allocationReference.Get();
                 if (allocation == NULL)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s invalid handle\n", __FUNCTION__);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR, ("%s invalid handle\n", __FUNCTION__));
                     return STATUS_INVALID_PARAMETER;
                 }
 
@@ -2129,22 +1926,17 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 size = sizeof(VIOGPU_CTX_INIT_REQ);
                 if (pVioGpuEscape->DataLength < size)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s buffer too small %d, should be at least %d\n",
-                                 __FUNCTION__,
-                                 pVioGpuEscape->DataLength,
-                                 size);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s buffer too small %d, should be at least %d\n",
+                              __FUNCTION__,
+                              pVioGpuEscape->DataLength,
+                              size));
                     return STATUS_INVALID_BUFFER_SIZE;
                 }
                 VioGpuDevice *context = reinterpret_cast<VioGpuDevice *>(pEscape->hDevice);
                 if (context == NULL)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s no hDdevice(context) supplied\n", __FUNCTION__);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR, ("%s no hDdevice(context) supplied\n", __FUNCTION__));
                     return STATUS_INVALID_PARAMETER;
                 }
                 context->Init(&pVioGpuEscape->CtxInit);
@@ -2155,26 +1947,22 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 size = sizeof(VIOGPU_SUBMIT_CMD_REQ);
                 if (pVioGpuEscape->DataLength < size)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s buffer too small %d, should be at least %d\n",
-                                 __FUNCTION__,
-                                 pVioGpuEscape->DataLength,
-                                 size);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s buffer too small %d, should be at least %d\n",
+                              __FUNCTION__,
+                              pVioGpuEscape->DataLength,
+                              size));
                     return STATUS_INVALID_BUFFER_SIZE;
                 }
 
                 const UINT total_size = sizeof(VIOGPU_ESCAPE) + pVioGpuEscape->DataLength;
                 if (pEscape->PrivateDriverDataSize < total_size)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s escape size too small %d, should be at least %d\n",
-                                 __FUNCTION__,
-                                 pEscape->PrivateDriverDataSize,
-                                 total_size);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s escape size too small %d, should be at least %d\n",
+                              __FUNCTION__,
+                              pEscape->PrivateDriverDataSize,
+                              total_size));
                     return STATUS_INVALID_BUFFER_SIZE;
                 }
 
@@ -2183,23 +1971,18 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 const UINT needed = (UINT)(sizeof(*req) + req->CmdSize);
                 if (pVioGpuEscape->DataLength < needed)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s escape payload too small %d, need %d\n",
-                                 __FUNCTION__,
-                                 pVioGpuEscape->DataLength,
-                                 needed);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s escape payload too small %d, need %d\n",
+                              __FUNCTION__,
+                              pVioGpuEscape->DataLength,
+                              needed));
                     return STATUS_INVALID_BUFFER_SIZE;
                 }
 
                 VioGpuDevice *device = reinterpret_cast<VioGpuDevice *>(pEscape->hDevice);
                 if (!device)
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s NULL device\n", __FUNCTION__);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR, ("%s NULL device\n", __FUNCTION__));
                     return STATUS_INVALID_PARAMETER;
                 }
 
@@ -2207,10 +1990,7 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 {
                     if (req->CmdSize == 0)
                     {
-                        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                        {
-                            DbgPrint("VioGpu: %s invalid cmd_size=0\n", __FUNCTION__);
-                        }
+                        DbgPrint(TRACE_LEVEL_ERROR, ("%s invalid cmd_size=0\n", __FUNCTION__));
                         return STATUS_INVALID_PARAMETER;
                     }
 
@@ -2238,21 +2018,16 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 }
                 else
                 {
-                    if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                    {
-                        DbgPrint("VioGpu: %s unsupported cmd_type=0x%x\n",
-                                 __FUNCTION__, req->CmdType);
-                    }
+                    DbgPrint(TRACE_LEVEL_ERROR,
+                             ("%s unsupported cmd_type=0x%x\n",
+                              __FUNCTION__, req->CmdType));
                     return STATUS_INVALID_PARAMETER;
                 }
                 break;
             }
 
         default:
-            if (nDebugLevel >= TRACE_LEVEL_ERROR)
-            {
-                DbgPrint("VioGpu: %s: invalid Escape type 0x%x\n", __FUNCTION__, pVioGpuEscape->Type);
-            }
+            DbgPrint(TRACE_LEVEL_ERROR, ("%s: invalid Escape type 0x%x\n", __FUNCTION__, pVioGpuEscape->Type));
             status = STATUS_INVALID_PARAMETER;
     }
 
@@ -2265,10 +2040,7 @@ NTSTATUS VioGpuAdapter::QueryInterface(_In_ CONST PQUERY_INTERFACE pQueryInterfa
 
     VIOGPU_ASSERT(pQueryInterface != NULL);
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <---> %s Version = %d\n", __FUNCTION__, pQueryInterface->Version);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<---> %s Version = %d\n", __FUNCTION__, pQueryInterface->Version));
 
     return STATUS_NOT_SUPPORTED;
 }
@@ -2304,16 +2076,14 @@ BOOLEAN VioGpuAdapter::ShouldNotifyDmaFence(UINT fenceId,
 {
     if (nodeOrdinal >= kMaxTrackedNodes || engineOrdinal >= kMaxTrackedEngines)
     {
-        if (nDebugLevel >= TRACE_LEVEL_WARNING)
-        {
-            DbgPrint("VioGpu: %s fence=%u node=%u engine=%u out of tracked range; notify without monotonic check ctx_id=%u owner_pid=%p\n",
-                     __FUNCTION__,
-                     fenceId,
-                     nodeOrdinal,
-                     engineOrdinal,
-                     ctxId,
-                     ownerPid);
-        }
+        DbgPrint(TRACE_LEVEL_WARNING,
+                 ("%s fence=%u node=%u engine=%u out of tracked range; notify without monotonic check ctx_id=%u owner_pid=%p\n",
+                  __FUNCTION__,
+                  fenceId,
+                  nodeOrdinal,
+                  engineOrdinal,
+                  ctxId,
+                  ownerPid));
         return TRUE;
     }
 
@@ -2334,18 +2104,16 @@ BOOLEAN VioGpuAdapter::ShouldNotifyDmaFence(UINT fenceId,
     }
 
     LONG dropCount = InterlockedIncrement(&m_outOfOrderFenceDropCount);
-    if (nDebugLevel >= TRACE_LEVEL_WARNING)
-    {
-        DbgPrint("VioGpu: %s stale/duplicate DMA completion observed (filtered) fence=%u last_notified=%u node=%u engine=%u ctx_id=%u owner_pid=%p count=%ld\n",
-                 __FUNCTION__,
-                 fenceId,
-                 lastFence,
-                 nodeOrdinal,
-                 engineOrdinal,
-                 ctxId,
-                 ownerPid,
-                 dropCount);
-    }
+    DbgPrint(TRACE_LEVEL_WARNING,
+             ("%s stale/duplicate DMA completion observed (filtered) fence=%u last_notified=%u node=%u engine=%u ctx_id=%u owner_pid=%p count=%ld\n",
+              __FUNCTION__,
+              fenceId,
+              lastFence,
+              nodeOrdinal,
+              engineOrdinal,
+              ctxId,
+              ownerPid,
+              dropCount));
     return FALSE;
 }
 
@@ -2377,18 +2145,16 @@ void VioGpuAdapter::NotifyDmaPreempted(UINT preemptionFenceId,
     LONG notifyCount = InterlockedIncrement(&m_preemptionNotifyCount);
     if (ShouldLogPreemptionSample(notifyCount))
     {
-        if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-        {
-            DbgPrint("VioGpu: %s preemption_notify[%ld] reason=%s preempt_fence=%u last_completed=%u node=%u engine=%u from_isr=%u\n",
-                     __FUNCTION__,
-                     notifyCount,
-                     reason ? reason : "unknown",
-                     preemptionFenceId,
-                     lastCompletedFenceId,
-                     nodeOrdinal,
-                     engineOrdinal,
-                     fromIsr);
-        }
+        DbgPrint(TRACE_LEVEL_VERBOSE,
+                 ("%s preemption_notify[%ld] reason=%s preempt_fence=%u last_completed=%u node=%u engine=%u from_isr=%u\n",
+                  __FUNCTION__,
+                  notifyCount,
+                  reason ? reason : "unknown",
+                  preemptionFenceId,
+                  lastCompletedFenceId,
+                  nodeOrdinal,
+                  engineOrdinal,
+                  fromIsr));
     }
 
     if (fromIsr)
@@ -2410,16 +2176,14 @@ void VioGpuAdapter::NotifyDmaPreempted(UINT preemptionFenceId,
                                                                   &callbackRet);
     if (!NT_SUCCESS(status) || !callbackRet)
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: %s preemption_notify_sync_failed status=0x%x callback=%u preempt_fence=%u node=%u engine=%u\n",
-                     __FUNCTION__,
-                     status,
-                     callbackRet,
-                     preemptionFenceId,
-                     nodeOrdinal,
-                     engineOrdinal);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR,
+                 ("%s preemption_notify_sync_failed status=0x%x callback=%u preempt_fence=%u node=%u engine=%u\n",
+                  __FUNCTION__,
+                  status,
+                  callbackRet,
+                  preemptionFenceId,
+                  nodeOrdinal,
+                  engineOrdinal));
         m_DxgkInterface.DxgkCbNotifyInterrupt(m_DxgkInterface.DeviceHandle, &interrupt);
         m_DxgkInterface.DxgkCbQueueDpc(m_DxgkInterface.DeviceHandle);
     }
@@ -2450,10 +2214,8 @@ void VioGpuAdapter::NotifyVsync(PHYSICAL_ADDRESS sourceAddress)
                                                                   &callbackRet);
     if (!NT_SUCCESS(status) || !callbackRet)
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: %s vsync_notify_sync_failed status=0x%x callback=%u\n", __FUNCTION__, status, callbackRet);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR,
+                 ("%s vsync_notify_sync_failed status=0x%x callback=%u\n", __FUNCTION__, status, callbackRet));
     }
 }
 
@@ -2502,16 +2264,14 @@ NTSTATUS VioGpuAdapter::PreemptCommand(_In_ CONST DXGKARG_PREEMPTCOMMAND *pPreem
     if (nodeOrdinal >= kMaxTrackedNodes || engineOrdinal >= kMaxTrackedEngines)
     {
         LONG invalidCount = InterlockedIncrement(&m_preemptionInvalidCount);
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: %s invalid_preemption[%ld] preempt_fence=%u node=%u engine=%u flags=0x%x\n",
-                     __FUNCTION__,
-                     invalidCount,
-                     preemptionFenceId,
-                     nodeOrdinal,
-                     engineOrdinal,
-                     pPreemptCommand->Flags.Value);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR,
+                 ("%s invalid_preemption[%ld] preempt_fence=%u node=%u engine=%u flags=0x%x\n",
+                  __FUNCTION__,
+                  invalidCount,
+                  preemptionFenceId,
+                  nodeOrdinal,
+                  engineOrdinal,
+                  pPreemptCommand->Flags.Value));
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -2525,21 +2285,19 @@ NTSTATUS VioGpuAdapter::PreemptCommand(_In_ CONST DXGKARG_PREEMPTCOMMAND *pPreem
         LONG deferredCount = InterlockedIncrement(&m_preemptionDeferredCount);
         if (ShouldLogPreemptionSample(deferredCount))
         {
-            if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-            {
-                DbgPrint("VioGpu: %s preemption_deferred[%ld] request=%ld preempt_fence=%u previous_pending=%ld "
-                         "outstanding=%ld last_completed=%u node=%u engine=%u flags=0x%x\n",
-                         __FUNCTION__,
-                         deferredCount,
-                         requestCount,
-                         preemptionFenceId,
-                         previousFence,
-                         outstanding,
-                         GetLastNotifiedFence(nodeOrdinal, engineOrdinal),
-                         nodeOrdinal,
-                         engineOrdinal,
-                         pPreemptCommand->Flags.Value);
-            }
+            DbgPrint(TRACE_LEVEL_VERBOSE,
+                     ("%s preemption_deferred[%ld] request=%ld preempt_fence=%u previous_pending=%ld "
+                      "outstanding=%ld last_completed=%u node=%u engine=%u flags=0x%x\n",
+                      __FUNCTION__,
+                      deferredCount,
+                      requestCount,
+                      preemptionFenceId,
+                      previousFence,
+                      outstanding,
+                      GetLastNotifiedFence(nodeOrdinal, engineOrdinal),
+                      nodeOrdinal,
+                      engineOrdinal,
+                      pPreemptCommand->Flags.Value));
         }
 
         NotifyPendingPreemptionIfDrained(nodeOrdinal, engineOrdinal, FALSE, "preempt_race_drained");
@@ -2548,17 +2306,15 @@ NTSTATUS VioGpuAdapter::PreemptCommand(_In_ CONST DXGKARG_PREEMPTCOMMAND *pPreem
 
     if (ShouldLogPreemptionSample(requestCount))
     {
-        if (nDebugLevel >= TRACE_LEVEL_WARNING)
-        {
-            DbgPrint("VioGpu: %s preemption_idle request=%ld preempt_fence=%u last_completed=%u node=%u engine=%u flags=0x%x\n",
-                     __FUNCTION__,
-                     requestCount,
-                     preemptionFenceId,
-                     GetLastNotifiedFence(nodeOrdinal, engineOrdinal),
-                     nodeOrdinal,
-                     engineOrdinal,
-                     pPreemptCommand->Flags.Value);
-        }
+        DbgPrint(TRACE_LEVEL_WARNING,
+                 ("%s preemption_idle request=%ld preempt_fence=%u last_completed=%u node=%u engine=%u flags=0x%x\n",
+                  __FUNCTION__,
+                  requestCount,
+                  preemptionFenceId,
+                  GetLastNotifiedFence(nodeOrdinal, engineOrdinal),
+                  nodeOrdinal,
+                  engineOrdinal,
+                  pPreemptCommand->Flags.Value));
     }
     NotifyDmaPreempted(preemptionFenceId,
                        GetLastNotifiedFence(nodeOrdinal, engineOrdinal),
@@ -2580,26 +2336,22 @@ NTSTATUS VioGpuAdapter::QueryCurrentFence(_Inout_ DXGKARG_QUERYCURRENTFENCE *pCu
     if (pCurrentFence->NodeOrdinal >= kMaxTrackedNodes ||
         pCurrentFence->EngineOrdinal >= kMaxTrackedEngines)
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: %s invalid_query node=%u engine=%u\n",
-                     __FUNCTION__,
-                     pCurrentFence->NodeOrdinal,
-                     pCurrentFence->EngineOrdinal);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR,
+                 ("%s invalid_query node=%u engine=%u\n",
+                  __FUNCTION__,
+                  pCurrentFence->NodeOrdinal,
+                  pCurrentFence->EngineOrdinal));
         return STATUS_INVALID_PARAMETER;
     }
 
     pCurrentFence->CurrentFence = GetLastNotifiedFence(pCurrentFence->NodeOrdinal,
                                                        pCurrentFence->EngineOrdinal);
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: %s node=%u engine=%u current_fence=%u\n",
-                 __FUNCTION__,
-                 pCurrentFence->NodeOrdinal,
-                 pCurrentFence->EngineOrdinal,
-                 pCurrentFence->CurrentFence);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE,
+             ("%s node=%u engine=%u current_fence=%u\n",
+              __FUNCTION__,
+              pCurrentFence->NodeOrdinal,
+              pCurrentFence->EngineOrdinal,
+              pCurrentFence->CurrentFence));
 
     return STATUS_SUCCESS;
 }
@@ -2612,16 +2364,14 @@ void VioGpuAdapter::RecordDmaSubmittedForPreemption(UINT fenceId,
 {
     if (nodeOrdinal >= kMaxTrackedNodes || engineOrdinal >= kMaxTrackedEngines)
     {
-        if (nDebugLevel >= TRACE_LEVEL_WARNING)
-        {
-            DbgPrint("VioGpu: %s skipped_out_of_range fence=%u node=%u engine=%u ctx_id=%u owner_pid=%p\n",
-                     __FUNCTION__,
-                     fenceId,
-                     nodeOrdinal,
-                     engineOrdinal,
-                     ctxId,
-                     ownerPid);
-        }
+        DbgPrint(TRACE_LEVEL_WARNING,
+                 ("%s skipped_out_of_range fence=%u node=%u engine=%u ctx_id=%u owner_pid=%p\n",
+                  __FUNCTION__,
+                  fenceId,
+                  nodeOrdinal,
+                  engineOrdinal,
+                  ctxId,
+                  ownerPid));
         return;
     }
 
@@ -2629,19 +2379,17 @@ void VioGpuAdapter::RecordDmaSubmittedForPreemption(UINT fenceId,
     LONG pendingFence = InterlockedCompareExchange(&m_pendingPreemptionFence[nodeOrdinal][engineOrdinal], 0, 0);
     if (pendingFence != 0)
     {
-        if (nDebugLevel >= TRACE_LEVEL_WARNING)
-        {
-            DbgPrint("VioGpu: %s submit_while_preempt_pending fence=%u pending_preempt=%ld outstanding=%ld "
-                     "node=%u engine=%u ctx_id=%u owner_pid=%p\n",
-                     __FUNCTION__,
-                     fenceId,
-                     pendingFence,
-                     outstanding,
-                     nodeOrdinal,
-                     engineOrdinal,
-                     ctxId,
-                     ownerPid);
-        }
+        DbgPrint(TRACE_LEVEL_WARNING,
+                 ("%s submit_while_preempt_pending fence=%u pending_preempt=%ld outstanding=%ld "
+                  "node=%u engine=%u ctx_id=%u owner_pid=%p\n",
+                  __FUNCTION__,
+                  fenceId,
+                  pendingFence,
+                  outstanding,
+                  nodeOrdinal,
+                  engineOrdinal,
+                  ctxId,
+                  ownerPid));
     }
 }
 
@@ -2659,16 +2407,14 @@ void VioGpuAdapter::RecordDmaCompletionForPreemptionFromIsr(UINT fenceId,
     LONG outstanding = InterlockedDecrement(&m_preemptSubmittedOutstanding[nodeOrdinal][engineOrdinal]);
     if (outstanding < 0)
     {
-        if (nDebugLevel >= TRACE_LEVEL_WARNING)
-        {
-            DbgPrint("VioGpu: %s outstanding_underflow fence=%u node=%u engine=%u ctx_id=%u owner_pid=%p\n",
-                     __FUNCTION__,
-                     fenceId,
-                     nodeOrdinal,
-                     engineOrdinal,
-                     ctxId,
-                     ownerPid);
-        }
+        DbgPrint(TRACE_LEVEL_WARNING,
+                 ("%s outstanding_underflow fence=%u node=%u engine=%u ctx_id=%u owner_pid=%p\n",
+                  __FUNCTION__,
+                  fenceId,
+                  nodeOrdinal,
+                  engineOrdinal,
+                  ctxId,
+                  ownerPid));
         InterlockedExchange(&m_preemptSubmittedOutstanding[nodeOrdinal][engineOrdinal], 0);
         outstanding = 0;
     }
@@ -2725,50 +2471,37 @@ BOOLEAN VioGpuAdapter::CtrlStagePopForDpc(PGPU_VBUFFER *buf, UINT *len)
 
 VOID VioGpuAdapter::ProcessCtrlQueueBuffer(PGPU_VBUFFER pvbuf, UINT len)
 {
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s ctrlQueue pvbuf = %p len = %d\n", __FUNCTION__, pvbuf, len);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s ctrlQueue pvbuf = %p len = %d\n", __FUNCTION__, pvbuf, len));
 
     PGPU_CTRL_HDR pcmd = (PGPU_CTRL_HDR)pvbuf->buf;
     PGPU_CTRL_HDR resp = (PGPU_CTRL_HDR)pvbuf->resp_buf;
 
     if (resp == NULL)
     {
-        if (nDebugLevel >= TRACE_LEVEL_FATAL)
-        {
-            DbgPrint("VioGpu: !!!!! Command failed resp_buf == NULL\n");
-        }
+        DbgPrint(TRACE_LEVEL_FATAL, ("!!!!! Command failed resp_buf == NULL\n"));
     }
     else if (resp->type >= VIRTIO_GPU_RESP_ERR_UNSPEC)
     {
-        if (nDebugLevel >= TRACE_LEVEL_FATAL)
-        {
-            DbgPrint("VioGpu: !!!!! Command failed resp->type=%x pcmd->type=%x\n", resp->type, pcmd->type);
-        }
+        DbgPrint(TRACE_LEVEL_FATAL, ("!!!!! Command failed resp->type=%x pcmd->type=%x\n", resp->type, pcmd->type));
     }
     else if (resp->type == VIRTIO_GPU_RESP_OK_NODATA)
     {
-        if (nDebugLevel >= TRACE_LEVEL_INFORMATION)
-        {
-            DbgPrint("VioGpu: <--- %s fence_id=%llu cmd_type=%lu\n",
-                     __FUNCTION__,
-                     (ULONGLONG)resp->fence_id,
-                     pcmd->type);
-        }
+        DbgPrint(TRACE_LEVEL_INFORMATION,
+                 ("<--- %s fence_id=%llu cmd_type=%lu\n",
+                  __FUNCTION__,
+                  (ULONGLONG)resp->fence_id,
+                  pcmd->type));
     }
     else
     {
-        if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-        {
-            DbgPrint("VioGpu: <--- %s type = %xlu flags = %lx fence_id = %llx ctx_id = %lx cmd_type = %lx\n",
-                     __FUNCTION__,
-                     resp->type,
-                     resp->flags,
-                     resp->fence_id,
-                     resp->ctx_id,
-                     pcmd->type);
-        }
+        DbgPrint(TRACE_LEVEL_VERBOSE,
+                 ("<--- %s type = %xlu flags = %lx fence_id = %llx ctx_id = %lx cmd_type = %lx\n",
+                  __FUNCTION__,
+                  resp->type,
+                  resp->flags,
+                  resp->fence_id,
+                  resp->ctx_id,
+                  pcmd->type));
     }
 
     const bool auto_release = pvbuf->auto_release;
@@ -2784,10 +2517,7 @@ VOID VioGpuAdapter::ProcessCtrlQueueBuffer(PGPU_VBUFFER pvbuf, UINT len)
 
 VOID VioGpuAdapter::DpcRoutine(VOID)
 {
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
     PGPU_VBUFFER pvbuf = NULL;
     UINT len = 0;
     ULONG reason;
@@ -2805,43 +2535,29 @@ VOID VioGpuAdapter::DpcRoutine(VOID)
         {
             while ((pvbuf = m_CursorQueue.DequeueCursor(&len)) != NULL)
             {
-                if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-                {
-                    DbgPrint("VioGpu: ---> %s m_CursorQueue pvbuf = %p len = %u\n", __FUNCTION__, pvbuf, len);
-                }
+                DbgPrint(TRACE_LEVEL_VERBOSE,
+                         ("---> %s m_CursorQueue pvbuf = %p len = %u\n", __FUNCTION__, pvbuf, len));
                 m_CursorQueue.ReleaseBuffer(pvbuf);
             };
         }
         if (reason & ISR_REASON_CHANGE)
         {
-            if (nDebugLevel >= TRACE_LEVEL_FATAL)
-            {
-                DbgPrint("VioGpu: ---> %s ConfigChanged\n", __FUNCTION__);
-            }
+            DbgPrint(TRACE_LEVEL_FATAL, ("---> %s ConfigChanged\n", __FUNCTION__));
             KeSetEvent(&m_ConfigUpdateEvent, IO_NO_INCREMENT, FALSE);
         }
         // In ISR-staging mode, dequeue happens in ISR, so flush pending
         // control commands here after descriptor space has been returned.
         ctrlQueue.Flush();
     }
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
 
     m_DxgkInterface.DxgkCbNotifyDpc((HANDLE)m_DxgkInterface.DeviceHandle);
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
 }
 
 VOID VioGpuAdapter::ResetDevice(VOID)
 {
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<---> %s\n", __FUNCTION__));
 }
 
 #pragma code_seg(pop) // End Non-Paged Code
@@ -2857,10 +2573,7 @@ NTSTATUS VioGpuAdapter::WriteRegistryString(_In_ HANDLE DevInstRegKeyHandle,
     ANSI_STRING AnsiStrValue;
     UNICODE_STRING UnicodeStrValue;
     UNICODE_STRING UnicodeStrValueName;
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
 
     RtlInitUnicodeString(&UnicodeStrValueName, pszwValueName);
 
@@ -2868,10 +2581,7 @@ NTSTATUS VioGpuAdapter::WriteRegistryString(_In_ HANDLE DevInstRegKeyHandle,
     Status = RtlAnsiStringToUnicodeString(&UnicodeStrValue, &AnsiStrValue, TRUE);
     if (!NT_SUCCESS(Status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: RtlAnsiStringToUnicodeString failed with Status: 0x%X\n", Status);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR, ("RtlAnsiStringToUnicodeString failed with Status: 0x%X\n", Status));
         return Status;
     }
 
@@ -2886,16 +2596,10 @@ NTSTATUS VioGpuAdapter::WriteRegistryString(_In_ HANDLE DevInstRegKeyHandle,
 
     if (!NT_SUCCESS(Status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: ZwSetValueKey failed with Status: 0x%X\n", Status);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR, ("ZwSetValueKey failed with Status: 0x%X\n", Status));
     }
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
     return Status;
 }
 
@@ -2907,10 +2611,7 @@ NTSTATUS VioGpuAdapter::WriteRegistryDWORD(_In_ HANDLE DevInstRegKeyHandle,
 
     NTSTATUS Status = STATUS_SUCCESS;
     UNICODE_STRING UnicodeStrValueName;
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
 
     RtlInitUnicodeString(&UnicodeStrValueName, pszwValueName);
 
@@ -2918,16 +2619,10 @@ NTSTATUS VioGpuAdapter::WriteRegistryDWORD(_In_ HANDLE DevInstRegKeyHandle,
 
     if (!NT_SUCCESS(Status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: ZwSetValueKey failed with Status: 0x%X\n", Status);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR, ("ZwSetValueKey failed with Status: 0x%X\n", Status));
     }
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
     return Status;
 }
 
@@ -2941,10 +2636,7 @@ NTSTATUS VioGpuAdapter::ReadRegistryDWORD(_In_ HANDLE DevInstRegKeyHandle,
     UNICODE_STRING UnicodeStrValueName;
     ULONG ulRes;
     UCHAR Buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(DWORD)];
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
 
     RtlInitUnicodeString(&UnicodeStrValueName, pszwValueName);
 
@@ -2971,16 +2663,10 @@ NTSTATUS VioGpuAdapter::ReadRegistryDWORD(_In_ HANDLE DevInstRegKeyHandle,
 
     if (!NT_SUCCESS(Status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: ZwQueryValueKey failed with Status: 0x%X\n", Status);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR, ("ZwQueryValueKey failed with Status: 0x%X\n", Status));
     }
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
     return Status;
 }
 
@@ -2989,10 +2675,7 @@ NTSTATUS VioGpuAdapter::SetRegisterInfo(_In_ ULONG Id, _In_ DWORD MemSize)
     PAGED_CODE();
 
     NTSTATUS Status = STATUS_SUCCESS;
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
 
     PCSTR StrHWInfoChipType = "QEMU VIRTIO GPU";
     PCSTR StrHWInfoDacType = "VIRTIO GPU";
@@ -3003,10 +2686,8 @@ NTSTATUS VioGpuAdapter::SetRegisterInfo(_In_ ULONG Id, _In_ DWORD MemSize)
     Status = IoOpenDeviceRegistryKey(m_pPhysicalDevice, PLUGPLAY_REGKEY_DRIVER, KEY_SET_VALUE, &DevInstRegKeyHandle);
     if (!NT_SUCCESS(Status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: IoOpenDeviceRegistryKey failed for PDO: 0x%p, Status: 0x%X", m_pPhysicalDevice, Status);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR,
+                 ("IoOpenDeviceRegistryKey failed for PDO: 0x%p, Status: 0x%X", m_pPhysicalDevice, Status));
         return Status;
     }
 
@@ -3015,40 +2696,28 @@ NTSTATUS VioGpuAdapter::SetRegisterInfo(_In_ ULONG Id, _In_ DWORD MemSize)
         Status = WriteRegistryString(DevInstRegKeyHandle, L"HardwareInformation.ChipType", StrHWInfoChipType);
         if (!NT_SUCCESS(Status))
         {
-            if (nDebugLevel >= TRACE_LEVEL_ERROR)
-            {
-                DbgPrint("VioGpu: WriteRegistryString failed for ChipType with Status: 0x%X", Status);
-            }
+            DbgPrint(TRACE_LEVEL_ERROR, ("WriteRegistryString failed for ChipType with Status: 0x%X", Status));
             break;
         }
 
         Status = WriteRegistryString(DevInstRegKeyHandle, L"HardwareInformation.DacType", StrHWInfoDacType);
         if (!NT_SUCCESS(Status))
         {
-            if (nDebugLevel >= TRACE_LEVEL_ERROR)
-            {
-                DbgPrint("VioGpu: WriteRegistryString failed DacType with Status: 0x%X", Status);
-            }
+            DbgPrint(TRACE_LEVEL_ERROR, ("WriteRegistryString failed DacType with Status: 0x%X", Status));
             break;
         }
 
         Status = WriteRegistryString(DevInstRegKeyHandle, L"HardwareInformation.AdapterString", StrHWInfoAdapterString);
         if (!NT_SUCCESS(Status))
         {
-            if (nDebugLevel >= TRACE_LEVEL_ERROR)
-            {
-                DbgPrint("VioGpu: WriteRegistryString failed for AdapterString with Status: 0x%X", Status);
-            }
+            DbgPrint(TRACE_LEVEL_ERROR, ("WriteRegistryString failed for AdapterString with Status: 0x%X", Status));
             break;
         }
 
         Status = WriteRegistryString(DevInstRegKeyHandle, L"HardwareInformation.BiosString", StrHWInfoBiosString);
         if (!NT_SUCCESS(Status))
         {
-            if (nDebugLevel >= TRACE_LEVEL_ERROR)
-            {
-                DbgPrint("VioGpu: WriteRegistryString failed for BiosString with Status: 0x%X", Status);
-            }
+            DbgPrint(TRACE_LEVEL_ERROR, ("WriteRegistryString failed for BiosString with Status: 0x%X", Status));
             break;
         }
 
@@ -3056,10 +2725,7 @@ NTSTATUS VioGpuAdapter::SetRegisterInfo(_In_ ULONG Id, _In_ DWORD MemSize)
         Status = WriteRegistryDWORD(DevInstRegKeyHandle, L"HardwareInformation.MemorySize", &MemorySize);
         if (!NT_SUCCESS(Status))
         {
-            if (nDebugLevel >= TRACE_LEVEL_ERROR)
-            {
-                DbgPrint("VioGpu: WriteRegistryDWORD failed for MemorySize with Status: 0x%X", Status);
-            }
+            DbgPrint(TRACE_LEVEL_ERROR, ("WriteRegistryDWORD failed for MemorySize with Status: 0x%X", Status));
             break;
         }
 
@@ -3067,19 +2733,13 @@ NTSTATUS VioGpuAdapter::SetRegisterInfo(_In_ ULONG Id, _In_ DWORD MemSize)
         Status = WriteRegistryDWORD(DevInstRegKeyHandle, L"VioGpuAdapterID", &DeviceId);
         if (!NT_SUCCESS(Status))
         {
-            if (nDebugLevel >= TRACE_LEVEL_ERROR)
-            {
-                DbgPrint("VioGpu: WriteRegistryDWORD failed for VioGpuAdapterID with Status: 0x%X", Status);
-            }
+            DbgPrint(TRACE_LEVEL_ERROR, ("WriteRegistryDWORD failed for VioGpuAdapterID with Status: 0x%X", Status));
         }
     } while (0);
 
     ZwClose(DevInstRegKeyHandle);
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
     return Status;
 }
 
@@ -3119,18 +2779,13 @@ NTSTATUS VioGpuAdapter::GetRegisterInfo(void)
     PAGED_CODE();
 
     NTSTATUS Status = STATUS_SUCCESS;
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
     HANDLE DevInstRegKeyHandle;
     Status = IoOpenDeviceRegistryKey(m_pPhysicalDevice, PLUGPLAY_REGKEY_DRIVER, KEY_READ, &DevInstRegKeyHandle);
     if (!NT_SUCCESS(Status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: IoOpenDeviceRegistryKey failed for PDO: 0x%p, Status: 0x%X", m_pPhysicalDevice, Status);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR,
+                 ("IoOpenDeviceRegistryKey failed for PDO: 0x%p, Status: 0x%X", m_pPhysicalDevice, Status));
         return Status;
     }
 
@@ -3151,10 +2806,7 @@ NTSTATUS VioGpuAdapter::GetRegisterInfo(void)
     }
 
     ZwClose(DevInstRegKeyHandle);
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
     return Status;
 }
 PAGED_CODE_SEG_END
@@ -3166,27 +2818,18 @@ NTSTATUS VioGpuAdapter::VioGpuAdapterInit()
     PAGED_CODE();
     NTSTATUS status = STATUS_SUCCESS;
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s\n", __FUNCTION__));
 
     if (IsHardwareInit())
     {
-        if (nDebugLevel >= TRACE_LEVEL_FATAL)
-        {
-            DbgPrint("VioGpu: Already Initialized\n");
-        }
+        DbgPrint(TRACE_LEVEL_FATAL, ("Already Initialized\n"));
         VioGpuDbgBreak();
         return status;
     }
     status = VirtIoDeviceInit();
     if (!NT_SUCCESS(status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_FATAL)
-        {
-            DbgPrint("VioGpu: Failed to initialize virtio device, error %x\n", status);
-        }
+        DbgPrint(TRACE_LEVEL_FATAL, ("Failed to initialize virtio device, error %x\n", status));
         VioGpuDbgBreak();
         return status;
     }
@@ -3200,26 +2843,18 @@ NTSTATUS VioGpuAdapter::VioGpuAdapterInit()
         struct virtqueue *vqs[2];
         if (!AckFeature(VIRTIO_GPU_F_VIRGL))
         {
-            if (nDebugLevel >= TRACE_LEVEL_ERROR)
-            {
-                DbgPrint("VioGpu: VioGpu3D cannot start because virgl is not enabled\n");
-            }
+            DbgPrint(TRACE_LEVEL_ERROR, ("VioGpu3D cannot start because virgl is not enabled\n"));
             status = STATUS_NOT_SUPPORTED;
             break;
         }
         if (!AckFeature(VIRTIO_GPU_F_CONTEXT_INIT))
         {
-            if (nDebugLevel >= TRACE_LEVEL_WARNING)
-            {
-                DbgPrint("VioGpu: VIRTIO_GPU_F_CONTEXT_INIT not supported; Venus contexts are unavailable\n");
-            }
+            DbgPrint(TRACE_LEVEL_WARNING,
+                     ("VIRTIO_GPU_F_CONTEXT_INIT not supported; Venus contexts are unavailable\n"));
         }
         if (!AckFeature(VIRTIO_GPU_F_RESOURCE_BLOB))
         {
-            if (nDebugLevel >= TRACE_LEVEL_ERROR)
-            {
-                DbgPrint("VioGpu: VIRTIO_GPU_F_RESOURCE_BLOB not supported by host\n");
-            }
+            DbgPrint(TRACE_LEVEL_ERROR, ("VIRTIO_GPU_F_RESOURCE_BLOB not supported by host\n"));
         }
         if (!AckFeature(VIRTIO_F_VERSION_1))
         {
@@ -3243,10 +2878,7 @@ NTSTATUS VioGpuAdapter::VioGpuAdapterInit()
         status = virtio_set_features(&m_VioDev, m_u64GuestFeatures);
         if (!NT_SUCCESS(status))
         {
-            if (nDebugLevel >= TRACE_LEVEL_FATAL)
-            {
-                DbgPrint("VioGpu: %s virtio_set_features failed with %x\n", __FUNCTION__, status);
-            }
+            DbgPrint(TRACE_LEVEL_FATAL, ("%s virtio_set_features failed with %x\n", __FUNCTION__, status));
             VioGpuDbgBreak();
             break;
         }
@@ -3254,20 +2886,14 @@ NTSTATUS VioGpuAdapter::VioGpuAdapterInit()
         status = virtio_find_queues(&m_VioDev, 2, vqs);
         if (!NT_SUCCESS(status))
         {
-            if (nDebugLevel >= TRACE_LEVEL_FATAL)
-            {
-                DbgPrint("VioGpu: virtio_find_queues failed with error %x\n", status);
-            }
+            DbgPrint(TRACE_LEVEL_FATAL, ("virtio_find_queues failed with error %x\n", status));
             VioGpuDbgBreak();
             break;
         }
 
         if (!ctrlQueue.Init(&m_VioDev, vqs[0], 0) || !m_CursorQueue.Init(&m_VioDev, vqs[1], 1))
         {
-            if (nDebugLevel >= TRACE_LEVEL_FATAL)
-            {
-                DbgPrint("VioGpu: Failed to initialize virtio queues\n");
-            }
+            DbgPrint(TRACE_LEVEL_FATAL, ("Failed to initialize virtio queues\n"));
             status = STATUS_INSUFFICIENT_RESOURCES;
             VioGpuDbgBreak();
             break;
@@ -3294,10 +2920,7 @@ NTSTATUS VioGpuAdapter::VioGpuAdapterInit()
         VioGpuDbgBreak();
     }
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
 
     return status;
 }
@@ -3305,10 +2928,7 @@ NTSTATUS VioGpuAdapter::VioGpuAdapterInit()
 void VioGpuAdapter::VioGpuAdapterClose()
 {
     PAGED_CODE();
-    if (nDebugLevel >= TRACE_LEVEL_FATAL)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_FATAL, ("---> %s\n", __FUNCTION__));
     vidpn.StopVsyncTimer();
     StopWorkThread();
 
@@ -3351,10 +2971,7 @@ void VioGpuAdapter::VioGpuAdapterClose()
         virtio_device_shutdown(&m_VioDev);
     }
     m_shmem_allocator.Reset();
-    if (nDebugLevel >= TRACE_LEVEL_FATAL)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_FATAL, ("<--- %s\n", __FUNCTION__));
 }
 
 void VioGpuAdapter::SynchronizeInterruptsForClose(void)
@@ -3372,14 +2989,12 @@ void VioGpuAdapter::SynchronizeInterruptsForClose(void)
                                                                       &callbackRet);
         if (!NT_SUCCESS(status) || !callbackRet)
         {
-            if (nDebugLevel >= TRACE_LEVEL_FATAL)
-            {
-                DbgPrint("VioGpu: %s failed message=%lu status=0x%x callback=%u -> bugcheck\n",
-                         __FUNCTION__,
-                         messageNumber,
-                         status,
-                         callbackRet);
-            }
+            DbgPrint(TRACE_LEVEL_FATAL,
+                     ("%s failed message=%lu status=0x%x callback=%u -> bugcheck\n",
+                      __FUNCTION__,
+                      messageNumber,
+                      status,
+                      callbackRet));
             KeBugCheckEx(0x000000E2,
                          static_cast<ULONG_PTR>('SIVg'),
                          static_cast<ULONG_PTR>(messageNumber),
@@ -3430,19 +3045,13 @@ VOID VioGpuAdapter::CreateResolutionEvent(VOID)
                                              DeviceNumber.Buffer);
     if (!NT_SUCCESS(status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: RtlUnicodeStringPrintf failed 0x%x\n", status);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR, ("RtlUnicodeStringPrintf failed 0x%x\n", status));
         return;
     }
     m_ResolutionEvent = IoCreateNotificationEvent(&EventName, &m_ResolutionEventHandle);
     if (m_ResolutionEvent == NULL)
     {
-        if (nDebugLevel >= TRACE_LEVEL_FATAL)
-        {
-            DbgPrint("VioGpu: <--> %s\n", __FUNCTION__);
-        }
+        DbgPrint(TRACE_LEVEL_FATAL, ("<--> %s\n", __FUNCTION__));
         return;
     }
     KeClearEvent(m_ResolutionEvent);
@@ -3455,10 +3064,7 @@ VOID VioGpuAdapter::NotifyResolutionEvent(VOID)
 
     if (m_ResolutionEvent != NULL)
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: NotifyResolutionEvent\n");
-        }
+        DbgPrint(TRACE_LEVEL_ERROR, ("NotifyResolutionEvent\n"));
         KeSetEvent(m_ResolutionEvent, IO_NO_INCREMENT, FALSE);
         KeClearEvent(m_ResolutionEvent);
     }
@@ -3502,10 +3108,7 @@ NTSTATUS VioGpuAdapter::StartWorkThread(void)
                                            this);
     if (!NT_SUCCESS(status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_FATAL)
-        {
-            DbgPrint("VioGpu: %s failed to create system thread, status 0x%x\n", __FUNCTION__, status);
-        }
+        DbgPrint(TRACE_LEVEL_FATAL, ("%s failed to create system thread, status 0x%x\n", __FUNCTION__, status));
         return status;
     }
 
@@ -3518,10 +3121,8 @@ NTSTATUS VioGpuAdapter::StartWorkThread(void)
                                        NULL);
     if (!NT_SUCCESS(status))
     {
-        if (nDebugLevel >= TRACE_LEVEL_FATAL)
-        {
-            DbgPrint("VioGpu: %s failed to reference system thread, status 0x%x -> bugcheck\n", __FUNCTION__, status);
-        }
+        DbgPrint(TRACE_LEVEL_FATAL,
+                 ("%s failed to reference system thread, status 0x%x -> bugcheck\n", __FUNCTION__, status));
         KeBugCheckEx(0x000000E2,
                      static_cast<ULONG_PTR>('RIVg'),
                      reinterpret_cast<ULONG_PTR>(threadHandle),
@@ -3561,26 +3162,22 @@ void VioGpuAdapter::StopWorkThread(void)
         if (status == STATUS_TIMEOUT)
         {
             timeoutCount++;
-            if (nDebugLevel >= TRACE_LEVEL_WARNING)
-            {
-                DbgPrint("VioGpu: %s worker still stopping after %lu x %u ms thread=%p\n",
-                         __FUNCTION__,
-                         timeoutCount,
-                         VIOGPU_WORK_THREAD_WAIT_LOG_INTERVAL_MS,
-                         workThread);
-            }
+            DbgPrint(TRACE_LEVEL_WARNING,
+                     ("%s worker still stopping after %lu x %u ms thread=%p\n",
+                      __FUNCTION__,
+                      timeoutCount,
+                      VIOGPU_WORK_THREAD_WAIT_LOG_INTERVAL_MS,
+                      workThread));
             continue;
         }
 
         if (status != STATUS_SUCCESS)
         {
-            if (nDebugLevel >= TRACE_LEVEL_FATAL)
-            {
-                DbgPrint("VioGpu: %s permanent worker wait failure status=0x%x thread=%p -> bugcheck\n",
-                         __FUNCTION__,
-                         status,
-                         workThread);
-            }
+            DbgPrint(TRACE_LEVEL_FATAL,
+                     ("%s permanent worker wait failure status=0x%x thread=%p -> bugcheck\n",
+                      __FUNCTION__,
+                      status,
+                      workThread));
             KeBugCheckEx(0x000000E2,
                          static_cast<ULONG_PTR>('TIVg'),
                          reinterpret_cast<ULONG_PTR>(workThread),
@@ -3599,19 +3196,13 @@ NTSTATUS VioGpuAdapter::HWInit(PCM_RESOURCE_LIST pResList)
     PAGED_CODE();
 
     NTSTATUS status = STATUS_SUCCESS;
-    if (nDebugLevel >= TRACE_LEVEL_INFORMATION)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_INFORMATION, ("---> %s\n", __FUNCTION__));
     UINT size = 0;
     do
     {
         if (!m_PciResources.Init(GetDxgkInterface(), pResList))
         {
-            if (nDebugLevel >= TRACE_LEVEL_FATAL)
-            {
-                DbgPrint("VioGpu: Incomplete resources\n");
-            }
+            DbgPrint(TRACE_LEVEL_FATAL, ("Incomplete resources\n"));
             status = STATUS_INSUFFICIENT_RESOURCES;
             VioGpuDbgBreak();
             break;
@@ -3620,27 +3211,18 @@ NTSTATUS VioGpuAdapter::HWInit(PCM_RESOURCE_LIST pResList)
         status = VioGpuAdapterInit();
         if (!NT_SUCCESS(status))
         {
-            if (nDebugLevel >= TRACE_LEVEL_FATAL)
-            {
-                DbgPrint("VioGpu: %s Failed initialize adapter %x\n", __FUNCTION__, status);
-            }
+            DbgPrint(TRACE_LEVEL_FATAL, ("%s Failed initialize adapter %x\n", __FUNCTION__, status));
             VioGpuDbgBreak();
             break;
         }
 
         size = ctrlQueue.QueryAllocation() + m_CursorQueue.QueryAllocation();
-        if (nDebugLevel >= TRACE_LEVEL_FATAL)
-        {
-            DbgPrint("VioGpu: %s size %d\n", __FUNCTION__, size);
-        }
+        DbgPrint(TRACE_LEVEL_FATAL, ("%s size %d\n", __FUNCTION__, size));
         ASSERT(size);
 
         if (!m_GpuBuf.Init(size))
         {
-            if (nDebugLevel >= TRACE_LEVEL_FATAL)
-            {
-                DbgPrint("VioGpu: Failed to initialize buffers\n");
-            }
+            DbgPrint(TRACE_LEVEL_FATAL, ("Failed to initialize buffers\n"));
             status = STATUS_INSUFFICIENT_RESOURCES;
             VioGpuDbgBreak();
             break;
@@ -3651,10 +3233,7 @@ NTSTATUS VioGpuAdapter::HWInit(PCM_RESOURCE_LIST pResList)
 
         if (!resourceIdr.Init(1))
         {
-            if (nDebugLevel >= TRACE_LEVEL_FATAL)
-            {
-                DbgPrint("VioGpu: Failed to initialize id generator\n");
-            }
+            DbgPrint(TRACE_LEVEL_FATAL, ("Failed to initialize id generator\n"));
             status = STATUS_INSUFFICIENT_RESOURCES;
             VioGpuDbgBreak();
             break;
@@ -3662,10 +3241,7 @@ NTSTATUS VioGpuAdapter::HWInit(PCM_RESOURCE_LIST pResList)
 
         if (!ctxIdr.Init(1))
         {
-            if (nDebugLevel >= TRACE_LEVEL_FATAL)
-            {
-                DbgPrint("VioGpu: Failed to initialize id generator\n");
-            }
+            DbgPrint(TRACE_LEVEL_FATAL, ("Failed to initialize id generator\n"));
             status = STATUS_INSUFFICIENT_RESOURCES;
             VioGpuDbgBreak();
             break;
@@ -3700,10 +3276,7 @@ NTSTATUS VioGpuAdapter::HWInit(PCM_RESOURCE_LIST pResList)
 
     if (!frameSegment.Init(fb_size, &fb_pa))
     {
-        if (nDebugLevel >= TRACE_LEVEL_FATAL)
-        {
-            DbgPrint("VioGpu: %s failed to allocate FB memory segment\n", __FUNCTION__);
-        }
+        DbgPrint(TRACE_LEVEL_FATAL, ("%s failed to allocate FB memory segment\n", __FUNCTION__));
         status = STATUS_INSUFFICIENT_RESOURCES;
         VioGpuDbgBreak();
         VioGpuAdapterClose();
@@ -3712,10 +3285,7 @@ NTSTATUS VioGpuAdapter::HWInit(PCM_RESOURCE_LIST pResList)
 
     if (!m_CursorSegment.Init(POINTER_SIZE * POINTER_SIZE * 4, NULL))
     {
-        if (nDebugLevel >= TRACE_LEVEL_FATAL)
-        {
-            DbgPrint("VioGpu: %s failed to allocate the cursor memory segment\n", __FUNCTION__);
-        }
+        DbgPrint(TRACE_LEVEL_FATAL, ("%s failed to allocate the cursor memory segment\n", __FUNCTION__));
         frameSegment.Close();
         VioGpuAdapterClose();
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -3736,19 +3306,13 @@ NTSTATUS VioGpuAdapter::HWInit(PCM_RESOURCE_LIST pResList)
 NTSTATUS VioGpuAdapter::HWClose(void)
 {
     PAGED_CODE();
-    if (nDebugLevel >= TRACE_LEVEL_INFORMATION)
-    {
-        DbgPrint("VioGpu: ---> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_INFORMATION, ("---> %s\n", __FUNCTION__));
     StopWorkThread();
 
     m_CursorSegment.Close();
     frameSegment.Close();
 
-    if (nDebugLevel >= TRACE_LEVEL_INFORMATION)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_INFORMATION, ("<--- %s\n", __FUNCTION__));
 
     return STATUS_SUCCESS;
 }
@@ -3831,10 +3395,8 @@ NTSTATUS VioGpuAdapter::UpdateChildStatus(BOOLEAN connect)
     Status = pDXGKInterface->DxgkCbIndicateChildStatus(pDXGKInterface->DeviceHandle, &ChildStatus);
     if (Status != STATUS_SUCCESS)
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: <--- %s DxgkCbIndicateChildStatus failed with status %x\n ", __FUNCTION__, Status);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR,
+                 ("<--- %s DxgkCbIndicateChildStatus failed with status %x\n ", __FUNCTION__, Status));
     }
     return Status;
 }
@@ -3848,10 +3410,7 @@ BOOLEAN VioGpuAdapter::InterruptRoutine(_In_ ULONG MessageNumber)
         return FALSE;
     }
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: ---> %s MessageNumber = %d\n", __FUNCTION__, MessageNumber);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("---> %s MessageNumber = %d\n", __FUNCTION__, MessageNumber));
     BOOLEAN serviced = TRUE;
     ULONG intReason = 0;
     // return FALSE;
@@ -3870,10 +3429,8 @@ BOOLEAN VioGpuAdapter::InterruptRoutine(_In_ ULONG MessageNumber)
                 break;
             default:
                 serviced = FALSE;
-                if (nDebugLevel >= TRACE_LEVEL_FATAL)
-                {
-                    DbgPrint("VioGpu: ---> %s Unknown Interrupt Reason MessageNumber%d\n", __FUNCTION__, MessageNumber);
-                }
+                DbgPrint(TRACE_LEVEL_FATAL,
+                         ("---> %s Unknown Interrupt Reason MessageNumber%d\n", __FUNCTION__, MessageNumber));
         }
     }
     else
@@ -3918,12 +3475,10 @@ BOOLEAN VioGpuAdapter::InterruptRoutine(_In_ ULONG MessageNumber)
                         // DMA and later engine retirements for the scheduler's
                         // existing timeout/reset path; never signal success.
                         cmd->Retirement.Failed = 1;
-                        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-                        {
-                            DbgPrint("VioGpu: %s GPU timeline response failed owner=viogpu3d fence=%u len=%u response=%#x; DMA retained for timeout/reset\n",
-                                     __FUNCTION__, cmd->GetSubmissionFenceId(), len,
-                                     response && len >= sizeof(*response) ? response->type : 0);
-                        }
+                        DbgPrint(TRACE_LEVEL_ERROR,
+                                 ("%s GPU timeline response failed owner=viogpu3d fence=%u len=%u response=%#x; DMA retained for timeout/reset\n",
+                                  __FUNCTION__, cmd->GetSubmissionFenceId(), len,
+                                  response && len >= sizeof(*response) ? response->type : 0));
                     }
                     UINT fenceId = 0;
                     UINT nodeOrdinal = 0;
@@ -3969,10 +3524,7 @@ BOOLEAN VioGpuAdapter::InterruptRoutine(_In_ ULONG MessageNumber)
         m_DxgkInterface.DxgkCbQueueDpc(m_DxgkInterface.DeviceHandle);
     }
 
-    if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-    {
-        DbgPrint("VioGpu: <--- %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
 
     return serviced;
 }
@@ -4010,17 +3562,12 @@ void VioGpuAdapter::NegotiateCapsets(void)
     {
         PGPU_VBUFFER vbuf = NULL;
 
-        if (nDebugLevel >= TRACE_LEVEL_VERBOSE)
-        {
-            DbgPrint("VioGpu: %s querying capset info index=%d/%d\n", __FUNCTION__, i, m_u32NumCapsets);
-        }
+        DbgPrint(TRACE_LEVEL_VERBOSE,
+                 ("%s querying capset info index=%d/%d\n", __FUNCTION__, i, m_u32NumCapsets));
 
         if (!ctrlQueue.AskCapsetInfo(&vbuf, i))
         {
-            if (nDebugLevel >= TRACE_LEVEL_ERROR)
-            {
-                DbgPrint("VioGpu: %s AskCapsetInfo failed for index %d\n", __FUNCTION__, i);
-            }
+            DbgPrint(TRACE_LEVEL_ERROR, ("%s AskCapsetInfo failed for index %d\n", __FUNCTION__, i));
             continue;
         }
 
@@ -4028,14 +3575,12 @@ void VioGpuAdapter::NegotiateCapsets(void)
         ULONG capset_id = resp->capset_id;
         if (capset_id == 0 || capset_id > VIRTIO_GPU_MAX_CAPSET_ID)
         {
-            if (nDebugLevel >= TRACE_LEVEL_WARNING)
-            {
-                DbgPrint("VioGpu: %s invalid capset response index=%d id=%d resp_type=0x%x\n",
-                         __FUNCTION__,
-                         i,
-                         capset_id,
-                         resp->hdr.type);
-            }
+            DbgPrint(TRACE_LEVEL_WARNING,
+                     ("%s invalid capset response index=%d id=%d resp_type=0x%x\n",
+                      __FUNCTION__,
+                      i,
+                      capset_id,
+                      resp->hdr.type));
             ctrlQueue.ReleaseBuffer(vbuf);
             continue; // Invalid capset id, capsets ids are in range from 1 to 63 per specification
         }
@@ -4043,34 +3588,27 @@ void VioGpuAdapter::NegotiateCapsets(void)
         m_capsetInfos[capset_id].max_size = resp->capset_max_size;
         m_capsetInfos[capset_id].max_version = resp->capset_max_version;
         m_supportedCapsetIDs |= 1ull << capset_id;
-        if (nDebugLevel >= TRACE_LEVEL_FATAL)
-        {
-            DbgPrint("VioGpu: CAPSET INFO %d    id: %d; version: %d; size: %d\n",
-                     i,
-                     capset_id,
-                     resp->capset_max_size,
-                     resp->capset_max_version);
-        }
+        DbgPrint(TRACE_LEVEL_FATAL,
+                 ("CAPSET INFO %d    id: %d; version: %d; size: %d\n",
+                  i,
+                  capset_id,
+                  resp->capset_max_size,
+                  resp->capset_max_version));
         ctrlQueue.ReleaseBuffer(vbuf);
     }
 
     if (m_supportedCapsetIDs == 0)
     {
-        if (nDebugLevel >= TRACE_LEVEL_WARNING)
-        {
-            DbgPrint("VioGpu: %s no capsets negotiated (num_capsets=%d), continuing with limited functionality\n",
-                     __FUNCTION__,
-                     m_u32NumCapsets);
-        }
+        DbgPrint(TRACE_LEVEL_WARNING,
+                 ("%s no capsets negotiated (num_capsets=%d), continuing with limited functionality\n",
+                  __FUNCTION__,
+                  m_u32NumCapsets));
     }
 }
 
 void VioGpuAdapter::ConfigChanged(void)
 {
-    if (nDebugLevel >= TRACE_LEVEL_FATAL)
-    {
-        DbgPrint("VioGpu: <--> %s\n", __FUNCTION__);
-    }
+    DbgPrint(TRACE_LEVEL_FATAL, ("<--> %s\n", __FUNCTION__));
     UINT32 events_read, events_clear = 0;
     virtio_get_config(&m_VioDev, FIELD_OFFSET(GPU_CONFIG, events_read), &events_read, sizeof(m_u32NumScanouts));
     if (events_read & VIRTIO_GPU_EVENT_DISPLAY)
@@ -4125,11 +3663,9 @@ VioGpuAllocationReference::VioGpuAllocationReference(VioGpuAdapter *adapter, D3D
     // WDDM 2.0 requires the reference-taking callback for allocation data.
     if (!dxgkInterface->DxgkCbAcquireHandleData || !dxgkInterface->DxgkCbReleaseHandleData)
     {
-        if (nDebugLevel >= TRACE_LEVEL_ERROR)
-        {
-            DbgPrint("VioGpu: %s missing WDDM 2.0 allocation reference callbacks adapter=%p handle=0x%x\n",
-                     __FUNCTION__, adapter, handle);
-        }
+        DbgPrint(TRACE_LEVEL_ERROR,
+                 ("%s missing WDDM 2.0 allocation reference callbacks adapter=%p handle=0x%x\n",
+                  __FUNCTION__, adapter, handle));
         return;
     }
     m_allocation = reinterpret_cast<VioGpuAllocation *>(

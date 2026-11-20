@@ -4,12 +4,12 @@ The Venera kernel provider is `6c5a2378-22b9-4c10-a91f-69e34c280b81`. Its versio
 
 | Event ID | Event | Status |
 | --- | --- | --- |
-| 1 | Diagnostic message | Zero |
+| 1 | Diagnostic message (legacy log decoding) | Zero |
 | 2 | Kernel initialization | ETW provider registration result |
 | 3 | Display driver registration | `DxgkInitialize` result |
 | 4 | Kernel unload | Zero |
 
-Initialization, registration and unload have explicit structured events. Ordinary display-driver diagnostics use `DbgPrint` with the `VioGpu: ` prefix. The driver checks its trace level before evaluating each message's arguments. Windows applies the DEFAULT component's INFO bit (`0x8`) to these prints; the boot marker uses its existing error-inclusive mask.
+Initialization, registration and unload have explicit structured events. For ordinary display-driver diagnostics, the `DbgPrint` and `IfrDbgPrint` macros forward to `DbgPrintEx` with the `VioGpu: ` prefix. The driver checks its trace level before evaluating each message's arguments. Windows applies the DEFAULT component's INFO bit (`0x8`) to these prints; the boot marker uses its existing error-inclusive mask.
 
 ## Event layout
 
