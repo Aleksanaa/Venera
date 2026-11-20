@@ -362,6 +362,10 @@ fn wait_for_capacity(dir: &Path, position: &str) {
         let history = &control(dir, "connection.get")["history"];
         if history["state"] == "storage_error" {
             assert_eq!(history["cursor"]["position"], position);
+            assert_eq!(
+                history["error"],
+                "storage budget cannot hold this history page"
+            );
             return;
         }
         assert!(Instant::now() < deadline, "history: {history}");
@@ -525,7 +529,7 @@ fn delayed_reader_retries_and_commits_inside_an_existing_retention_gap() {
 fn archive_capacity_error_keeps_single_record_progress_pending() {
     let dir = TempDir::new().unwrap();
     let listener = UnixListener::bind(dir.path().join("guest.sock")).unwrap();
-    let _service = Service::with_budget(dir.path(), 262144);
+    let mut service = Service::with_budget(dir.path(), 262144);
     let mut guest = Guest::accept(&listener, "journal-a", 1, 1);
     let read = first_read(&mut guest);
     guest.page(
@@ -536,6 +540,7 @@ fn archive_capacity_error_keeps_single_record_progress_pending() {
     );
     wait_for_capacity(dir.path(), "0");
     guest.assert_history_idle();
+    assert_eq!(service.child.try_wait().unwrap(), None);
     let db = Connection::open(dir.path().join("history.db")).unwrap();
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM history_checkpoints", [], |r| r

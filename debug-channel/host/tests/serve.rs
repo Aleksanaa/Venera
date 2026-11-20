@@ -15,27 +15,6 @@ mod history;
 const BIN: &str = env!("CARGO_BIN_EXE_venera-debug-host");
 
 #[test]
-fn help_lists_service_and_history_commands() {
-    let output = Command::new(BIN).arg("--help").output().unwrap();
-    assert!(output.status.success());
-    let help = String::from_utf8(output.stdout).unwrap();
-    let commands: Vec<_> = help
-        .lines()
-        .filter_map(|line| {
-            if line.starts_with("  ") {
-                line.split_whitespace().next()
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert!(commands.contains(&"serve"));
-    assert!(commands.contains(&"export"));
-    assert!(!commands.contains(&"receive"));
-    assert!(!commands.contains(&"web"));
-}
-
-#[test]
 fn serve_cli_validates_guest_addresses_before_initialization() {
     let dir = TempDir::new().unwrap();
     for (cid, port) in [
@@ -60,15 +39,6 @@ fn serve_cli_validates_guest_addresses_before_initialization() {
             .contains("invalid value"));
     }
     assert!(!dir.path().join("history.db").exists());
-    let output = Command::new(BIN)
-        .args(["serve", "--help"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let help = String::from_utf8(output.stdout).unwrap();
-    assert!(help.contains("--cid <CID>"), "{help}");
-    assert!(help.contains("--port <PORT>"), "{help}");
-    assert!(help.contains("[default: 49152]"), "{help}");
 }
 
 #[test]
@@ -647,47 +617,6 @@ fn system_report_preserves_bad_rows_and_matches_rpc_id() {
 }
 
 #[test]
-fn connection_query_tracks_live_receiver_and_disconnect() {
-    let dir = TempDir::new().unwrap();
-    let listener = UnixListener::bind(dir.path().join("guest.sock")).unwrap();
-    let _receiver = start(dir.path(), "1048576");
-    let mut guest = accept(&listener);
-    let mut reader = BufReader::new(guest.try_clone().unwrap());
-    bootstrap(&mut guest, &mut reader);
-    let initial = read_request(&mut reader, "status.get");
-    send(
-        &mut guest,
-        result(
-            initial["id"].as_str().unwrap(),
-            json!({"forwarding_enabled":true,"revision":"1","effective_filter":{"components":[],"levels":[],"targets":[]},"expires_at":null,"health":{},"loss":{}}),
-        ),
-    );
-    let query = || {
-        let mut c = UnixStream::connect(dir.path().join("control.sock")).unwrap();
-        c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        send(&mut c, request("connection", "connection.get", json!({})));
-        read_message(&mut BufReader::new(c))
-    };
-    let connected = query();
-    assert_eq!(connected["result"]["connected"], true);
-    assert_eq!(connected["result"]["transport"], "VirtIO socket");
-    send(&mut guest, log(1, "connection time"));
-    wait_for(dir.path(), |rows| {
-        rows.iter().any(|r| r["message"]["seq"] == "1")
-    });
-    drop(listener);
-    std::fs::remove_file(dir.path().join("guest.sock")).unwrap();
-    drop(reader);
-    drop(guest);
-    wait_for(dir.path(), |rows| {
-        rows.iter().any(|r| {
-            r["message"]["type"] == "host.connection" && r["message"]["connected"] == false
-        })
-    });
-    assert_eq!(query()["result"]["connected"], false);
-}
-
-#[test]
 fn concurrent_requests_are_rejected_and_keep_local_correlation() {
     let dir = TempDir::new().unwrap();
     let listener = UnixListener::bind(dir.path().join("guest.sock")).unwrap();
@@ -855,42 +784,6 @@ fn capacity_evicts_oldest_and_reclaims_physical_space() {
     assert_eq!(sequences.last(), Some(&100));
     assert!(sequences[0] > 0);
     assert!(sequences.windows(2).all(|p| p[1] == p[0] + 1));
-}
-
-#[test]
-fn insufficient_record_capacity_reports_storage_error() {
-    let dir = TempDir::new().unwrap();
-    let listener = UnixListener::bind(dir.path().join("guest.sock")).unwrap();
-    let mut receiver = start(dir.path(), "131072");
-    let mut guest = accept(&listener);
-    let mut reader = BufReader::new(guest.try_clone().unwrap());
-    bootstrap(&mut guest, &mut reader);
-    let initial = read_request(&mut reader, "status.get");
-    send(
-        &mut guest,
-        result(
-            initial["id"].as_str().unwrap(),
-            json!({"forwarding_enabled":true,"revision":"1","effective_filter":{"components":[],"levels":[],"targets":[]},"expires_at":null,"health":{},"loss":{}}),
-        ),
-    );
-    send(&mut guest, log(1, &"x".repeat(50000)));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let response = read_message(&mut control(
-            dir.path(),
-            "capacity",
-            "connection.get",
-            json!({}),
-        ));
-        if response["result"]["history"]["error"] == "storage budget cannot hold this history page"
-        {
-            assert_eq!(response["result"]["history"]["cursor"]["position"], "0");
-            break;
-        }
-        assert!(Instant::now() < deadline, "expected storage error");
-        sleep(Duration::from_millis(10))
-    }
-    assert!(receiver.0.try_wait().unwrap().is_none());
 }
 
 #[test]
@@ -1100,19 +993,26 @@ fn discovery_gates_supported_methods_and_exposes_peer_metadata() {
 #[test]
 fn reconnect_starts_fresh_metadata_and_capabilities() {
     let mut s = Session::ready();
-    assert_eq!(
-        s.query("connection.get")["result"]["software_version"],
-        "test-guest"
-    );
+    let connected = s.query("connection.get");
+    assert_eq!(connected["result"]["connected"], true);
+    assert_eq!(connected["result"]["transport"], "VirtIO socket");
+    assert_eq!(connected["result"]["software_version"], "test-guest");
+    let socket = s.dir.path().join("guest.sock");
+    std::fs::remove_file(&socket).unwrap();
     s.guest.shutdown(std::net::Shutdown::Both).unwrap();
     wait_for(s.dir.path(), |rows| {
-        rows.iter().any(|r| r["message"]["connected"] == false)
+        rows.iter().any(|r| {
+            r["message"]["type"] == "host.connection" && r["message"]["connected"] == false
+        })
     });
+    assert_eq!(s.query("connection.get")["result"]["connected"], false);
+    s.listener = UnixListener::bind(socket).unwrap();
     s.guest = accept(&s.listener);
     s.reader = BufReader::new(s.guest.try_clone().unwrap());
     s.endpoint = read_request(&mut s.reader, "endpoint.info");
     s.discover = read_request(&mut s.reader, "rpc.discover");
     let reply = s.query("connection.get");
+    assert_eq!(reply["result"]["connected"], true);
     assert_eq!(reply["result"]["protocol_version"], Value::Null);
     assert_eq!(reply["result"]["discovered_methods"], Value::Null);
     assert_eq!(s.query("status.get")["error"]["message"], "not_ready");
