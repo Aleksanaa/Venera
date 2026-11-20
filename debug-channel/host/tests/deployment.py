@@ -38,4 +38,28 @@ with tempfile.TemporaryDirectory() as directory:
         result = subprocess.run(command + [flag, value], capture_output=True, text=True)
         assert result.returncode == 2
         assert flag + ' must be between' in result.stderr
-print('deployment rendering: absolute paths, escaping, restart policy checked')
+
+    domain_output = Path(directory) / 'venera-domain.service'
+    domain_cmd = ['python3', str(root / 'scripts/venera-debug-host-service'),
+                  '--binary', '/nix/store/example/bin/venera-debug-host',
+                  '--domain', 'Windows $10%',
+                  '--control', '/run/user/1000/venera/control.sock',
+                  '--output', str(domain_output)]
+    subprocess.run(domain_cmd, check=True, capture_output=True)
+    domain_text = domain_output.read_text()
+    assert ('ExecStart="/nix/store/example/bin/venera-debug-host" "serve" "--port" "49152" '
+            '"--control" "/run/user/1000/venera/control.sock" "--listen" "127.0.0.1:8787" '
+            '"--" "Windows $$10%%"') in domain_text
+
+    conflict = subprocess.run(domain_cmd + ['--cid', '42'], capture_output=True, text=True)
+    assert conflict.returncode == 2
+
+    missing_db = ['python3', str(root / 'scripts/venera-debug-host-service'),
+                  '--binary', '/usr/local/bin/venera-debug-host',
+                  '--cid', '42',
+                  '--control', '/run/user/1000/venera/control.sock',
+                  '--output', str(domain_output)]
+    result = subprocess.run(missing_db, capture_output=True, text=True)
+    assert result.returncode == 2
+    assert '--database is required with --cid' in result.stderr
+print('deployment rendering: absolute paths, domain and CID targets, escaping, restart policy checked')

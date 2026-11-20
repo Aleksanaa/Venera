@@ -95,7 +95,7 @@ scripts/build --help
 ```
 
 Installer builds prepare the WDK/SDK headers, official VirtIO socket driver/provider package, Mesa drivers, KMD and main CMake
-targets. `build/release/` contains `venera-setup-<version>.exe`, its ISO, VirtIO socket license materials and
+targets. `build/release/` contains `venera-setup-<version>.exe`, `venera-viosock-0.1.302-x64.msi`, the release ISO, VirtIO socket license materials and
 `nlohmann-json-LICENSE.txt`. The version comes from `build/win/setup/version.txt`; the unversioned installer is
 `build/win/setup/venera-setup.exe`. Mesa and the UMDs build for both x86_64 and i686.
 

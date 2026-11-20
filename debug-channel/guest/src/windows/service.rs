@@ -80,7 +80,7 @@ unsafe extern "system" fn main(_: u32, _: *mut *mut u16) {
     report(SERVICE_START_PENDING, 0);
     let stream_id = format!("{}-{}", timestamp_after(0), GetCurrentProcessId());
     let configured = forwarding();
-    let mut initial = State::new(stream_id, configured.as_ref().copied().unwrap_or(false));
+    let mut initial = State::new(stream_id, configured.as_ref().copied().unwrap_or(true));
     let history_stop = Arc::new(AtomicBool::new(false));
     let history = (|| -> io::Result<_> {
         let boot_id = clock::boot_id()?;

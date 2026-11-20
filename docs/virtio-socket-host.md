@@ -36,9 +36,8 @@ mkdir -p "$HOME/.local/share/venera/web" "$XDG_RUNTIME_DIR/venera"
 cp -R debug-channel/web/dist/. "$HOME/.local/share/venera/web/"
 python3 scripts/venera-debug-host-service \
   --binary "$HOME/.local/bin/venera-debug-host" \
-  --cid 73 --port 49152 \
+  --domain Windows10 \
   --control "$XDG_RUNTIME_DIR/venera/control.sock" \
-  --database "$HOME/.local/share/venera/history.db" \
   --assets "$HOME/.local/share/venera/web" \
   --listen 127.0.0.1:8787 \
   --output "$HOME/.config/systemd/user/venera-debug-host.service"
@@ -49,7 +48,7 @@ systemctl --user status venera-debug-host.service
 journalctl --user -u venera-debug-host.service -f
 ```
 
-The template is at `debug-channel/host/systemd/venera-debug-host.service.in`. The script accepts installed absolute paths. The user service manager restarts the service after runtime failures and creates the `$XDG_RUNTIME_DIR/venera` runtime directory. The Unix control socket at `--control` serves local command-line requests. The generator also accepts `--no-web` for collection deployments.
+The template is at `debug-channel/host/systemd/venera-debug-host.service.in`. The script accepts `--domain <name>` (using the UUID-based archive by default) or `--cid <cid> --database <path>`, with installed absolute paths. The user service manager restarts the service after runtime failures and creates the `$XDG_RUNTIME_DIR/venera` runtime directory. The Unix control socket at `--control` serves local command-line requests. The generator also accepts `--no-web` for collection deployments.
 
 ```sh
 systemctl --user stop venera-debug-host.service
@@ -142,7 +141,7 @@ The sidebar's “System information” queries the service's current connection 
 
 ## Venera Protocol v1
 
-The host and guest exchange UTF-8 JSONL over VirtIO sockets using application protocol 1.0.0. Each line is a JSON-RPC 2.0 message, and public interface documents use OpenRPC 1.4.1. Methods include `status.get`, `filter.set`, `filter.reset`, `system.info.get`, `rpc.discover`, `status.changed`, `log`, and `gap`.
+The host and guest exchange UTF-8 JSONL over VirtIO sockets using application protocol 1.0.0. Each line is a JSON-RPC 2.0 message, and public interface documents use OpenRPC 1.4.1. Methods include `endpoint.info`, `status.get`, `filter.set`, `filter.reset`, `forwarding.set`, `system.info.get`, `history.range`, `history.read`, `history.ack`, `rpc.discover`, `status.changed`, `log`, and `gap`.
 
 `rpc.discover` returns the current endpoint's OpenRPC document. Requests use string IDs and named parameter objects, results carry the same ID, and notifications carry the method name and parameters directly. Sequence numbers, revisions, counts, durations in milliseconds, and FILETIME values use DecimalU64 strings; PIDs, thread IDs, and session IDs use JSON integers. See [Venera protocol v1](venera-protocol-v1.md) for receivers, data representations, and validation commands.
 
