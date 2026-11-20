@@ -1106,6 +1106,7 @@ bool install(const SystemState& state, const std::wstring& version, const Progre
         const auto command = L"\"" + collector + L"\" service";
         SC_HANDLE service = OpenServiceW(scm, L"VeneraDebugGuest", SERVICE_CHANGE_CONFIG | SERVICE_START | SERVICE_QUERY_STATUS);
         DWORD error = service ? ERROR_SUCCESS : GetLastError();
+        const wchar_t* failure = L"Starting the debug collector failed";
         if (!service && error == ERROR_SERVICE_DOES_NOT_EXIST) {
             service = CreateServiceW(scm, L"VeneraDebugGuest", L"Venera debug collector",
                                      SERVICE_CHANGE_CONFIG | SERVICE_START | SERVICE_QUERY_STATUS,
@@ -1115,6 +1116,19 @@ bool install(const SystemState& state, const std::wstring& version, const Progre
         } else if (service && !ChangeServiceConfigW(service, SERVICE_NO_CHANGE, SERVICE_AUTO_START, SERVICE_NO_CHANGE,
                                                    command.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr)) {
             error = GetLastError();
+        }
+        if (!error) {
+            // SCM repeats the last action: leave the collector stopped after three retries.
+            SC_ACTION actions[] = {{SC_ACTION_RESTART, 1000}, {SC_ACTION_RESTART, 5000},
+                                   {SC_ACTION_RESTART, 15000}, {SC_ACTION_NONE, 0}};
+            SERVICE_FAILURE_ACTIONSW recovery{3600, nullptr, nullptr, ARRAYSIZE(actions), actions};
+            // Include reported failure exits as well as crashes. Windows applies this flag at system startup.
+            SERVICE_FAILURE_ACTIONS_FLAG on_failure{TRUE};
+            if (!ChangeServiceConfig2W(service, SERVICE_CONFIG_FAILURE_ACTIONS, &recovery) ||
+                !ChangeServiceConfig2W(service, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, &on_failure)) {
+                error = GetLastError();
+                failure = L"Configuring debug collector recovery failed";
+            }
         }
         const bool transport_ready = !error && viosock_ready();
         if (!error && !transport_ready)
@@ -1147,7 +1161,7 @@ bool install(const SystemState& state, const std::wstring& version, const Progre
             CloseServiceHandle(service);
         CloseServiceHandle(scm);
         if (error)
-            fail(L"Starting the debug collector failed", error);
+            fail(failure, error);
     } else if (!plan.selected.collector) {
         progress(90, L"Removing the debug collector");
         stop_debug_service(true);
