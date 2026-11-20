@@ -850,7 +850,7 @@ pub fn cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
             let filter: Filter = serde_json::from_value(value.get("filter").cloned().unwrap_or(value.clone()))?;
             let duration_ms = value.get("duration_ms").and_then(serde_json::Value::as_u64);
-            (Method::FilterSet, serde_json::json!({"filter":crate::state::wire::filter_v1(&filter)?,"duration_ms":duration_ms.map(|value| value.to_string())}))
+            (Method::FilterSet, serde_json::json!({"filter":venera_debug_protocol::v1::Filter::try_from(&filter)?,"duration_ms":duration_ms.map(|value| value.to_string())}))
         },
         [command] if command == "filter-reset" => (Method::FilterReset, serde_json::json!({})),
         [command, flag] if command == "logs" && flag == "--follow" => return follow(false),
@@ -986,10 +986,7 @@ fn follow(panel: bool) -> Result<(), Box<dyn std::error::Error>> {
                 serde_json::to_value(consumer.read_request())?,
             )?;
             let page = FollowPage::decode(&mut consumer, client.history_encoding(), page)?;
-            Ok((
-                page,
-                crate::state::wire::filter_legacy(status.effective_filter),
-            ))
+            Ok((page, status.effective_filter.into()))
         })();
         let (page, filter) = match page {
             Ok(page) => page,

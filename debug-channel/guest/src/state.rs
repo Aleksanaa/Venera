@@ -60,7 +60,8 @@ pub(crate) mod wire {
         Ok(v1::Status {
             forwarding_enabled: status.forwarding_enabled,
             revision: v1::DecimalU64(status.revision),
-            effective_filter: filter_v1(&status.effective_filter)?,
+            effective_filter: v1::Filter::try_from(&status.effective_filter)
+                .map_err(encoding_error)?,
             expires_at: status.expires_at.clone(),
             health: status.health.clone(),
             loss,
@@ -77,66 +78,6 @@ pub(crate) mod wire {
         Ok(())
     }
 
-    pub(crate) fn filter_v1(filter: &Filter) -> Result<v1::Filter, serde_json::Error> {
-        Ok(v1::Filter {
-            components: filter.components.clone(),
-            levels: filter.levels.clone(),
-            targets: filter
-                .targets
-                .iter()
-                .map(target_v1)
-                .collect::<Result<_, _>>()?,
-        })
-    }
-    pub(crate) fn filter_legacy(filter: v1::Filter) -> Filter {
-        Filter {
-            components: filter.components,
-            levels: filter.levels,
-            targets: filter.targets.into_iter().map(target_legacy).collect(),
-        }
-    }
-    fn filetime_v1(value: &str) -> Result<v1::DecimalU64, serde_json::Error> {
-        value
-            .parse()
-            .map_err(|_| encoding_error("invalid internal FILETIME"))
-    }
-
-    fn target_v1(target: &Target) -> Result<v1::Target, serde_json::Error> {
-        Ok(match target {
-            Target::ExePath { path } => v1::Target::ExePath { path: path.clone() },
-            Target::ProcessInstance {
-                pid,
-                start_time_filetime,
-                include_descendants,
-                boot_time_filetime,
-                start_key,
-            } => v1::Target::ProcessInstance {
-                pid: *pid,
-                start_time_filetime: filetime_v1(start_time_filetime)?,
-                include_descendants: *include_descendants,
-                boot_time_filetime: boot_time_filetime.as_ref().map(|value| filetime_v1(value)).transpose()?,
-                start_key: start_key.as_ref().map(|value| filetime_v1(value)).transpose()?,
-            },
-        })
-    }
-    fn target_legacy(target: v1::Target) -> Target {
-        match target {
-            v1::Target::ExePath { path } => Target::ExePath { path },
-            v1::Target::ProcessInstance {
-                pid,
-                start_time_filetime,
-                include_descendants,
-                boot_time_filetime,
-                start_key,
-            } => Target::ProcessInstance {
-                pid,
-                start_time_filetime: start_time_filetime.0.to_string(),
-                include_descendants,
-                boot_time_filetime: boot_time_filetime.map(|value| value.0.to_string()),
-                start_key: start_key.map(|value| value.0.to_string()),
-            },
-        }
-    }
     fn response(result: &RequestResult) -> Result<Value, serde_json::Error> {
         Ok(if result.ok {
             let status = result.status.as_ref().ok_or_else(|| {

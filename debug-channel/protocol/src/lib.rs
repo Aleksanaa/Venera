@@ -115,6 +115,76 @@ pub enum Target {
         path: String,
     },
 }
+
+impl TryFrom<&Filter> for v1::Filter {
+    type Error = &'static str;
+
+    fn try_from(filter: &Filter) -> Result<Self, Self::Error> {
+        let filetime = |value: &str| {
+            value
+                .parse::<v1::DecimalU64>()
+                .map_err(|_| "invalid internal FILETIME")
+        };
+        Ok(Self {
+            components: filter.components.clone(),
+            levels: filter.levels.clone(),
+            targets: filter
+                .targets
+                .iter()
+                .map(|target| {
+                    Ok(match target {
+                        Target::ExePath { path } => v1::Target::ExePath { path: path.clone() },
+                        Target::ProcessInstance {
+                            pid,
+                            start_time_filetime,
+                            include_descendants,
+                            boot_time_filetime,
+                            start_key,
+                        } => v1::Target::ProcessInstance {
+                            pid: *pid,
+                            start_time_filetime: filetime(start_time_filetime)?,
+                            include_descendants: *include_descendants,
+                            boot_time_filetime: boot_time_filetime
+                                .as_deref()
+                                .map(filetime)
+                                .transpose()?,
+                            start_key: start_key.as_deref().map(filetime).transpose()?,
+                        },
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+impl From<v1::Filter> for Filter {
+    fn from(filter: v1::Filter) -> Self {
+        Self {
+            components: filter.components,
+            levels: filter.levels,
+            targets: filter
+                .targets
+                .into_iter()
+                .map(|target| match target {
+                    v1::Target::ExePath { path } => Target::ExePath { path },
+                    v1::Target::ProcessInstance {
+                        pid,
+                        start_time_filetime,
+                        include_descendants,
+                        boot_time_filetime,
+                        start_key,
+                    } => Target::ProcessInstance {
+                        pid,
+                        start_time_filetime: start_time_filetime.0.to_string(),
+                        include_descendants,
+                        boot_time_filetime: boot_time_filetime.map(|value| value.0.to_string()),
+                        start_key: start_key.map(|value| value.0.to_string()),
+                    },
+                })
+                .collect(),
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub forwarding_enabled: bool,

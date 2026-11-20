@@ -1,3 +1,4 @@
+mod control;
 mod history_sync;
 mod libvirt;
 mod store;
@@ -6,16 +7,17 @@ pub mod transport;
 mod web;
 
 use clap::{Parser, Subcommand};
-use serde_json::{json, Value};
+use control::{Pending, error_bytes, outcome};
+use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, ErrorKind, Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    io::{ErrorKind, Read},
+    os::unix::net::UnixListener,
     path::PathBuf,
     time::{Duration, Instant},
 };
 use store::{Result, Store};
 use venera_debug_protocol::client::Client;
-use venera_debug_protocol::{v1, Filter, DEFAULT_MAX_LINE_BYTES};
+use venera_debug_protocol::{Filter, v1};
 
 #[derive(Parser)]
 #[command(about = "Venera debug collection and history")]
@@ -216,212 +218,19 @@ fn default_control() -> PathBuf {
         .join("venera/control.sock")
 }
 fn command(control: PathBuf, method: &str, params: Value) -> Result<()> {
-    let mut stream = UnixStream::connect(control)?;
-    stream.set_read_timeout(Some(Duration::from_secs(if method == "system.info.get" {
-        50
-    } else {
-        8
-    })))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    stream.write_all(&rpc_request("cli", method, params)?)?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .take((DEFAULT_MAX_LINE_BYTES + 1) as u64)
-        .read_line(&mut line)?;
-    if !line.ends_with('\n') {
-        return Err(
-            "control connection ended; query status to confirm the effective configuration".into(),
-        );
-    }
+    let (line, response) = control::call(
+        &control,
+        "cli",
+        method,
+        params,
+        "control connection ended; query status to confirm the effective configuration",
+    )?;
     print!("{line}");
-    let response: Value = serde_json::from_str(&line)?;
     if response.get("error").is_some() {
         return Err(response["error"]["message"]
             .as_str()
             .unwrap_or("request failed")
             .into());
-    }
-    Ok(())
-}
-fn rpc_request(id: &str, method: &str, params: Value) -> Result<Vec<u8>> {
-    let mut bytes =
-        serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
-    bytes.push(b'\n');
-    Ok(bytes)
-}
-fn host_endpoint() -> v1::EndpointInfo {
-    v1::EndpointInfo::new(v1::EndpointRole::Host, env!("CARGO_PKG_VERSION"))
-}
-fn outcome(message: &str, code: &str) -> v1::RpcError {
-    v1::RpcError {
-        code: -32000,
-        message: message.into(),
-        data: Some(json!({"code":code,"message":message})),
-    }
-}
-fn encode_value(value: &Value) -> Vec<u8> {
-    let mut bytes = serde_json::to_vec(value).expect("JSON value");
-    bytes.push(b'\n');
-    bytes
-}
-fn error_value(id: v1::RpcId, error: v1::RpcError) -> Value {
-    serde_json::to_value(v1::RpcResponse::Error {
-        jsonrpc: v1::Version::V2,
-        id,
-        error,
-    })
-    .unwrap()
-}
-struct Pending {
-    client: UnixStream,
-    framer: v1::JsonlFramer,
-    batch: Option<v1::RpcBatch>,
-    slot: Option<v1::Correlation>,
-    id: Option<String>,
-    method: Option<v1::Method>,
-    since: Instant,
-    response: Option<Vec<u8>>,
-    response_offset: usize,
-}
-impl Pending {
-    fn new(client: UnixStream) -> Self {
-        Self {
-            client,
-            framer: Default::default(),
-            batch: None,
-            slot: None,
-            id: None,
-            method: None,
-            since: Instant::now(),
-            response: None,
-            response_offset: 0,
-        }
-    }
-    fn finish(&mut self, result: v1::RpcResult<Value>) {
-        if let (Some(batch), Some(slot)) = (&mut self.batch, self.slot.take()) {
-            let _ = batch.complete(slot, result);
-        }
-        self.flush_batch();
-    }
-    fn flush_batch(&mut self) {
-        if let Some(value) = self.batch.as_mut().and_then(v1::RpcBatch::take_response) {
-            self.response = Some(encode_value(&value));
-        }
-    }
-}
-// connection.get is a host-local query, decoded through the shared empty-params call shape.
-fn read_control(p: &mut Pending) -> Option<(v1::RpcPacket, bool)> {
-    let mut bytes = [0; 4096];
-    match p.client.read(&mut bytes) {
-        Ok(0) => {
-            p.response = Some(encode_value(&error_value(
-                v1::RpcId::Null,
-                v1::RpcError::new(-32600, "Incomplete request"),
-            )))
-        }
-        Ok(n) => {
-            for frame in p.framer.push(&bytes[..n]) {
-                match frame {
-                    Err(error) => {
-                        p.response = Some(encode_value(&error_value(v1::RpcId::Null, error)))
-                    }
-                    Ok(frame) => {
-                        let mut value: Value =
-                            serde_json::from_slice(frame.bytes()).unwrap_or(Value::Null);
-                        let local = value["method"] == "connection.get";
-                        if local {
-                            value["method"] = json!("endpoint.info");
-                        }
-                        let packet = if local {
-                            v1::RpcPacket::decode(
-                                &serde_json::to_vec(&value).unwrap(),
-                                v1::Receiver::Guest,
-                            )
-                        } else {
-                            v1::RpcPacket::decode(frame.bytes(), v1::Receiver::Guest)
-                        };
-                        return Some((packet, local));
-                    }
-                }
-            }
-        }
-        Err(e) if e.kind() == ErrorKind::WouldBlock => (),
-        Err(_) => {
-            p.response = Some(encode_value(&error_value(
-                v1::RpcId::Null,
-                v1::RpcError::new(-32600, "Control connection interrupted"),
-            )))
-        }
-    }
-    None
-}
-fn write_response(p: &mut Pending) -> bool {
-    let Some(bytes) = p.response.as_ref() else {
-        return false;
-    };
-    match p.client.write(&bytes[p.response_offset..]) {
-        Ok(0) => true,
-        Ok(n) => {
-            p.response_offset += n;
-            p.response_offset == bytes.len()
-        }
-        Err(e) => e.kind() != ErrorKind::WouldBlock,
-    }
-}
-fn control_packet(
-    p: &mut Pending,
-    packet: v1::RpcPacket,
-    local: bool,
-    busy: bool,
-    connection: impl Fn(&Client) -> Value,
-    client: &mut Client,
-) -> Result<()> {
-    p.batch = Some(packet.batch);
-    for item in packet.items {
-        if let v1::PacketItem::Request(request) = item {
-            let method = v1::Method::from_name(request.incoming.method()).unwrap();
-            let Some(slot) = request.correlation else {
-                continue;
-            };
-            let immediate = if local {
-                Some(Ok(connection(client)))
-            } else if method == v1::Method::EndpointInfo {
-                Some(Ok(serde_json::to_value(host_endpoint())?))
-            } else if busy || p.id.is_some() {
-                Some(Err(outcome(
-                    "Another control request is in progress; query status before retrying",
-                    "busy",
-                )))
-            } else {
-                client.require(method).err().map(Err)
-            };
-            if let Some(result) = immediate {
-                let _ = p.batch.as_mut().unwrap().complete(slot, result);
-                continue;
-            }
-            let params = match request.incoming {
-                v1::Incoming::FilterSet { params, .. } => serde_json::to_value(params)?,
-                v1::Incoming::ForwardingSet { params, .. } => serde_json::to_value(params)?,
-                v1::Incoming::HistoryRead { params, .. } => serde_json::to_value(params)?,
-                v1::Incoming::HistoryAck { params, .. } => serde_json::to_value(params)?,
-                _ => json!({}),
-            };
-            let id = match client.request(method, params) {
-                Ok(id) => id,
-                Err(error) => {
-                    let _ = p.batch.as_mut().unwrap().complete(slot, Err(error));
-                    continue;
-                }
-            };
-            p.id = Some(id);
-            p.method = Some(method);
-            p.slot = Some(slot);
-            p.since = Instant::now();
-        }
-    }
-    p.flush_batch();
-    if p.batch.as_ref().is_some_and(v1::RpcBatch::is_complete) && p.response.is_none() {
-        p.response = Some(Vec::new());
     }
     Ok(())
 }
@@ -742,17 +551,13 @@ fn collect(
             };
             for p in &mut busy {
                 if p.response.is_none() {
-                    if let Some((packet, local)) = read_control(p) {
-                        control_packet(p, packet, local, true, connection, &mut client)?;
-                    }
+                    p.poll(true, &connection, &mut client)?;
                 }
             }
-            busy.retain_mut(|p| !write_response(p) && p.since.elapsed() < Duration::from_secs(7));
+            busy.retain_mut(|p| !p.write_response() && p.since.elapsed() < Duration::from_secs(7));
             if let Some(p) = pending.as_mut() {
                 if p.id.is_none() && p.response.is_none() {
-                    if let Some((packet, local)) = read_control(p) {
-                        control_packet(p, packet, local, false, connection, &mut client)?;
-                    }
+                    p.poll(false, &connection, &mut client)?;
                 }
             }
             if let Some(stream) = guest.as_mut().filter(|_| !disconnected) {
@@ -802,13 +607,13 @@ fn collect(
                         "outcome_unknown",
                     )));
                     } else {
-                        p.response = Some(encode_value(&error_value(
+                        p.response = Some(error_bytes(
                             v1::RpcId::Null,
                             v1::RpcError::new(-32600, "Incomplete request"),
-                        )));
+                        ));
                     }
                 }
-                done = write_response(p) || p.since.elapsed() > Duration::from_secs(timeout + 2);
+                done = p.write_response() || p.since.elapsed() > Duration::from_secs(timeout + 2);
             }
             if done {
                 if let Some(id) = pending.as_ref().and_then(|p| p.id.as_deref()) {

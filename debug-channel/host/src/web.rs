@@ -361,33 +361,17 @@ async fn control_query(
     kind: &'static str,
 ) -> std::result::Result<Json<Value>, ApiError> {
     tokio::task::spawn_blocking(move || {
-        use std::{
-            io::{BufRead, BufReader, Read, Write},
-            os::unix::net::UnixStream,
-        };
         let unavailable = |error: Box<dyn std::error::Error>| {
             ApiError(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
         };
         let query = || -> Result<Value> {
-            let mut stream = UnixStream::connect(control)?;
-            stream.set_read_timeout(Some(Duration::from_secs(if kind == "system.info.get" {
-                50
-            } else {
-                8
-            })))?;
-            stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-            let mut bytes =
-                serde_json::to_vec(&json!({"jsonrpc":"2.0","id":"web","method":kind,"params":{}}))?;
-            bytes.push(b'\n');
-            stream.write_all(&bytes)?;
-            let mut line = String::new();
-            BufReader::new(stream)
-                .take((venera_debug_protocol::DEFAULT_MAX_LINE_BYTES + 1) as u64)
-                .read_line(&mut line)?;
-            if !line.ends_with('\n') {
-                return Err("Live request ended before a complete response".into());
-            }
-            let response: Value = serde_json::from_str(&line)?;
+            let (_, response) = crate::control::call(
+                &control,
+                "web",
+                kind,
+                json!({}),
+                "Live request ended before a complete response",
+            )?;
             if let Some(result) = response.get("result") {
                 let mut result = result.clone();
                 if kind == "system.info.get" {

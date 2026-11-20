@@ -237,7 +237,7 @@ impl Connection {
                                 },
                                 Incoming::FilterSet { params, .. } => Message::FilterSet {
                                     request_id: internal_id,
-                                    filter: wire::filter_legacy(params.filter),
+                                    filter: params.filter.into(),
                                     duration_ms: params.duration_ms.map(|ms| ms.0),
                                 },
                                 Incoming::FilterReset { .. } => Message::FilterReset {
