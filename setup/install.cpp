@@ -969,7 +969,12 @@ void remove_shortcuts(bool required = false)
 
 void remove_install_dir()
 {
-    remove_dir(install_dir());  // the running uninstaller goes at the next restart
+    const auto dir = install_dir();
+    for (const auto name : {kSetupName, kPanelExe, kPanelCom})
+        delete_file(dir + L"\\" + name);
+    for (const auto name : {kPanelExe, kPanelCom})
+        delete_file(dir + L"\\" + name + L".new");
+    RemoveDirectoryW(dir.c_str());
 }
 
 // --- The device and the boot after
