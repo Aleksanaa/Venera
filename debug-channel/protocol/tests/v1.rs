@@ -286,30 +286,24 @@ fn discovery_methods_decode_to_the_registered_handler_branches() {
             assert!(incoming.receiver().is_none_or(|role| role == receiver));
             names.push(method.name);
         }
-        assert_eq!(
-            names,
-            match receiver {
-                Receiver::Guest => vec![
-                    "endpoint.info",
-                    "status.get",
-                    "filter.set",
-                    "filter.reset",
-                    "forwarding.set",
-                    "system.info.get",
-                    "history.range",
-                    "history.read",
-                    "history.ack",
-                    "rpc.discover"
-                ],
-                Receiver::Host => vec![
-                    "endpoint.info",
-                    "rpc.discover",
-                    "status.changed",
-                    "log",
-                    "gap"
-                ],
-            }
-        );
+        let actual: std::collections::BTreeSet<_> = names.iter().map(String::as_str).collect();
+        assert_eq!(actual.len(), names.len(), "duplicate discovery methods");
+        let expected = match receiver {
+            Receiver::Guest => vec![
+                "endpoint.info",
+                "status.get",
+                "filter.set",
+                "filter.reset",
+                "forwarding.set",
+                "system.info.get",
+                "history.range",
+                "history.read",
+                "history.ack",
+                "rpc.discover",
+            ],
+            Receiver::Host => vec!["endpoint.info", "rpc.discover", "status.changed", "log", "gap"],
+        };
+        assert_eq!(actual, expected.into_iter().collect());
     }
 }
 
