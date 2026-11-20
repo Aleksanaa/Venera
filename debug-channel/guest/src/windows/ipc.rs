@@ -17,6 +17,7 @@ use windows_sys::Win32::{
 };
 const PIPE: &str = "\\\\.\\pipe\\VeneraDebugGuest.v1";
 const RPC_TIMEOUT: Duration = Duration::from_secs(5);
+const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 // The command reader may be collecting a system report before reading a receipt.
 const HELPER_ACK_TIMEOUT: Duration = Duration::from_secs(35);
 const LIMIT: usize = venera_debug_protocol::DEFAULT_MAX_LINE_BYTES;
@@ -235,21 +236,70 @@ fn reply(file: &mut File, value: &serde_json::Value) -> io::Result<()> {
     serde_json::to_writer(&mut *file, value)?;
     file.write_all(b"\n")
 }
-fn client(file: File, state: Shared, finite: &mut bool, local_stop: &AtomicBool) -> io::Result<()> {
-    if client_stopped(local_stop) {
-        return Ok(());
+fn first_request(
+    reader: &mut BufReader<File>,
+    deadline: Instant,
+    local_stop: &AtomicBool,
+    now: impl Fn() -> Instant,
+) -> io::Result<Vec<u8>> {
+    let remaining = || -> io::Result<Duration> {
+        if client_stopped(local_stop) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        deadline
+            .checked_duration_since(now())
+            .filter(|time| !time.is_zero())
+            .ok_or_else(|| io::ErrorKind::TimedOut.into())
+    };
+    let mut first = Vec::new();
+    loop {
+        remaining()?;
+        let bytes = match reader.fill_buf() {
+            Ok([]) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(bytes) => bytes,
+            Err(e) if e.raw_os_error() == Some(ERROR_NO_DATA as i32) => {
+                std::thread::sleep(remaining()?.min(Duration::from_millis(10)));
+                continue;
+            }
+            Err(e) => {
+                remaining()?;
+                return Err(e);
+            }
+        };
+        let bytes = &bytes[..bytes.len().min(LIMIT - first.len())];
+        let newline = bytes.iter().position(|byte| *byte == b'\n');
+        let count = newline.map_or(bytes.len(), |pos| pos + 1);
+        first.extend_from_slice(&bytes[..count]);
+        reader.consume(count);
+        if newline.is_some() {
+            remaining()?;
+            return Ok(first);
+        }
+        if first.len() == LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Local message exceeds record budget",
+            ));
+        }
     }
+}
+
+fn client(
+    file: File,
+    state: Shared,
+    finite: &mut bool,
+    local_stop: &AtomicBool,
+    deadline: Instant,
+) -> io::Result<()> {
     let pipe = file.as_raw_handle();
     let mut reader = BufReader::new(file.try_clone()?);
     let mut file = file;
-    let mut first = Vec::new();
-    if reader
-        .by_ref()
-        .take((LIMIT + 1) as u64)
-        .read_until(b'\n', &mut first)?
-        == 0
-    {
-        return Err(io::ErrorKind::UnexpectedEof.into());
+    // Keep the listener's PIPE_NOWAIT mode through framing, then restore blocking
+    // I/O for the connected session. The same reader retains any pipelined bytes.
+    let first = first_request(&mut reader, deadline, local_stop, Instant::now)?;
+    let mode = PIPE_READMODE_BYTE | PIPE_WAIT;
+    if unsafe { SetNamedPipeHandleState(pipe, &mode, std::ptr::null(), std::ptr::null()) } == 0 {
+        return Err(error());
     }
     let value: serde_json::Value =
         serde_json::from_slice(&first).unwrap_or(serde_json::Value::Null);
@@ -504,44 +554,40 @@ pub fn serve(state: Shared) {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
-                let mode = PIPE_READMODE_BYTE | PIPE_WAIT;
-                if SetNamedPipeHandleState(pipe.0, &mode, std::ptr::null(), std::ptr::null()) == 0 {
-                    Err(error())
-                } else {
-                    if namespace_guard.is_none() {
-                        let mut duplicate = std::ptr::null_mut();
-                        if DuplicateHandle(
-                            GetCurrentProcess(),
-                            pipe.0,
-                            GetCurrentProcess(),
-                            &mut duplicate,
-                            0,
-                            0,
-                            DUPLICATE_SAME_ACCESS,
-                        ) == 0
-                        {
-                            return;
-                        }
-                        namespace_guard = Some(Handle(duplicate));
+                let deadline = Instant::now() + FIRST_REQUEST_TIMEOUT;
+                if namespace_guard.is_none() {
+                    let mut duplicate = std::ptr::null_mut();
+                    if DuplicateHandle(
+                        GetCurrentProcess(),
+                        pipe.0,
+                        GetCurrentProcess(),
+                        &mut duplicate,
+                        0,
+                        0,
+                        DUPLICATE_SAME_ACCESS,
+                    ) == 0
+                    {
+                        return;
                     }
-                    let raw = pipe.0 as usize;
-                    std::mem::forget(pipe);
-                    let shared = state.clone();
-                    let local_stop = workers.local_stop.clone();
-                    workers.threads.push(std::thread::spawn(move || {
-                        let file = File::from_raw_handle(raw as HANDLE);
-                        let disconnect = file.try_clone();
-                        let mut finite = false;
-                        let result = client(file, shared, &mut finite, &local_stop);
-                        if let Ok(file) = disconnect {
-                            let _ = finish_response(
-                                &file,
-                                result.is_ok() && finite && !client_stopped(&local_stop),
-                            );
-                        }
-                    }));
-                    Ok(())
+                    namespace_guard = Some(Handle(duplicate));
                 }
+                let raw = pipe.0 as usize;
+                std::mem::forget(pipe);
+                let shared = state.clone();
+                let local_stop = workers.local_stop.clone();
+                workers.threads.push(std::thread::spawn(move || {
+                    let file = File::from_raw_handle(raw as HANDLE);
+                    let disconnect = file.try_clone();
+                    let mut finite = false;
+                    let result = client(file, shared, &mut finite, &local_stop, deadline);
+                    if let Ok(file) = disconnect {
+                        let _ = finish_response(
+                            &file,
+                            result.is_ok() && finite && !client_stopped(&local_stop),
+                        );
+                    }
+                }));
+                Ok(())
             }
         };
         if let Err(e) = result {
@@ -1004,6 +1050,7 @@ fn recover_panel(
     })
 }
 
+// These tests use native Windows named pipes.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1325,7 +1372,80 @@ mod tests {
     }
 
     fn pipe_pair() -> (File, File) {
-        pipe_pair_flags(0)
+        pipe_pair_flags(0, PIPE_WAIT)
+    }
+
+    #[test]
+    fn first_request_uses_one_deadline_across_fragments() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(1);
+        let stop = AtomicBool::new(false);
+        for expected in [Ok(b"{}\n".to_vec()), Err(io::ErrorKind::TimedOut)] {
+            let (server, mut peer) = pipe_pair_flags(0, PIPE_NOWAIT);
+            peer.write_all(b"{}\nnext\n").unwrap();
+            let mut reader = BufReader::with_capacity(2, server);
+            let now = std::cell::Cell::new(start);
+            let result = first_request(&mut reader, deadline, &stop, || {
+                if expected.is_err() {
+                    now.replace(deadline)
+                } else {
+                    start
+                }
+            });
+            assert_eq!(result.map_err(|error| error.kind()), expected);
+            if expected.is_ok() {
+                assert_eq!(line(&mut reader).unwrap(), b"next\n");
+            }
+        }
+    }
+
+    #[test]
+    fn idle_first_request_releases_worker_and_next_client_can_negotiate() {
+        let (server, _idle) = helper_pair_mode(PIPE_NOWAIT);
+        let (done, outcome) = mpsc::channel();
+        let state = Arc::new(Mutex::new(State::new("pipe-test".into(), true)));
+        let shared = state.clone();
+        let worker = std::thread::spawn(move || {
+            let result = client(
+                server,
+                shared,
+                &mut false,
+                &AtomicBool::new(false),
+                Instant::now() + Duration::from_millis(100),
+            );
+            done.send(result.map_err(|error| error.kind())).unwrap();
+        });
+        assert_eq!(
+            outcome.recv_timeout(Duration::from_secs(2)),
+            Ok(Err(io::ErrorKind::TimedOut))
+        );
+        worker.join().unwrap();
+
+        let (server, mut panel) = helper_pair_mode(PIPE_NOWAIT);
+        let worker = std::thread::spawn(move || {
+            client(
+                server,
+                state,
+                &mut false,
+                &AtomicBool::new(false),
+                Instant::now() + FIRST_REQUEST_TIMEOUT,
+            )
+        });
+        let mut rpc = rpc_negotiate_with(
+            &mut panel,
+            venera_debug_protocol::client::Client::with_history_attribution(),
+        )
+        .unwrap();
+        let status = rpc_call(
+            &mut rpc,
+            &mut panel,
+            venera_debug_protocol::v1::Method::StatusGet,
+            serde_json::json!({}),
+        )
+        .unwrap();
+        assert_eq!(status["health"]["port"], "waiting");
+        drop(panel);
+        let _ = worker.join().unwrap();
     }
 
     #[test]
@@ -1349,7 +1469,11 @@ mod tests {
     }
 
     fn helper_pair() -> (File, ClientPipe) {
-        let (server, client) = pipe_pair_flags(FILE_FLAG_OVERLAPPED);
+        helper_pair_mode(PIPE_WAIT)
+    }
+
+    fn helper_pair_mode(mode: u32) -> (File, ClientPipe) {
+        let (server, client) = pipe_pair_flags(FILE_FLAG_OVERLAPPED, mode);
         (
             server,
             ClientPipe {
@@ -1361,7 +1485,7 @@ mod tests {
         )
     }
 
-    fn pipe_pair_flags(flags: u32) -> (File, File) {
+    fn pipe_pair_flags(flags: u32, mode: u32) -> (File, File) {
         unsafe {
             let name = wide(&format!(
                 "\\\\.\\pipe\\VeneraDebugGuest-test-{}-{}",
@@ -1371,7 +1495,7 @@ mod tests {
             let server = CreateNamedPipeW(
                 name.as_ptr(),
                 PIPE_ACCESS_DUPLEX,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | mode | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
                 65536,
                 65536,
@@ -1445,7 +1569,7 @@ mod tests {
 
     #[test]
     fn local_history_reads_etw_with_legacy_helper_connected() {
-        let (server, mut pipe_client) = helper_pair();
+        let (server, mut pipe_client) = helper_pair_mode(PIPE_NOWAIT);
         let state = Arc::new(Mutex::new(State::new("pipe-test".into(), false)));
         state.lock().unwrap().status.effective_filter.components = vec!["venus".into()];
         let root = std::env::temp_dir().join(format!(
@@ -1468,7 +1592,13 @@ mod tests {
         let shared = state.clone();
         owner.threads.push(std::thread::spawn(move || {
             let mut finite = false;
-            let _ = client(server, shared, &mut finite, &local_stop);
+            let _ = client(
+                server,
+                shared,
+                &mut finite,
+                &local_stop,
+                Instant::now() + FIRST_REQUEST_TIMEOUT,
+            );
         }));
 
         let pid = unsafe { GetCurrentProcessId() };
@@ -1481,13 +1611,19 @@ mod tests {
                 delivered: Default::default(),
             },
         );
-        let (server, mut legacy_helper) = helper_pair();
+        let (server, mut legacy_helper) = helper_pair_mode(PIPE_NOWAIT);
         legacy_helper.deadline = Some(Instant::now() + RPC_TIMEOUT);
         let shared = state.clone();
         let local_stop = owner.local_stop.clone();
         owner.threads.push(std::thread::spawn(move || {
             let mut finite = false;
-            let _ = client(server, shared, &mut finite, &local_stop);
+            let _ = client(
+                server,
+                shared,
+                &mut finite,
+                &local_stop,
+                Instant::now() + FIRST_REQUEST_TIMEOUT,
+            );
         }));
         let mut helper_replies = BufReader::new(legacy_helper.clone());
         legacy_helper
@@ -1593,7 +1729,7 @@ mod tests {
 
     fn drop_listener_owner(subscribe: bool) {
         assert!(!stopped());
-        let (server, mut pipe_client) = pipe_pair();
+        let (server, mut pipe_client) = pipe_pair_flags(0, PIPE_NOWAIT);
         let mut owner = PipeWorkers::new();
         let local_stop = owner.local_stop.clone();
         let (entered, entry) = mpsc::channel();
@@ -1602,9 +1738,15 @@ mod tests {
             let state = Arc::new(Mutex::new(State::new("pipe-test".into(), true)));
             let mut finite = false;
             entered.send(()).unwrap();
-            let result = client(server, state, &mut finite, &local_stop);
+            let result = client(
+                server,
+                state,
+                &mut finite,
+                &local_stop,
+                Instant::now() + FIRST_REQUEST_TIMEOUT,
+            );
             exited
-                .send((finite, result.map_err(|error| error.raw_os_error())))
+                .send((finite, result.map_err(|error| error.kind())))
                 .unwrap();
         }));
         entry
@@ -1647,7 +1789,7 @@ mod tests {
         if subscribe {
             assert_eq!(result, Ok(()));
         } else {
-            assert_eq!(result, Err(Some(ERROR_OPERATION_ABORTED as i32)));
+            assert_eq!(result, Err(io::ErrorKind::ConnectionAborted));
         }
         assert!(!stopped());
         drop(pipe_client);
