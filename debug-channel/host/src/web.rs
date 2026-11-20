@@ -1,4 +1,4 @@
-use crate::store::{ExportRange, Result, export_message};
+use crate::store::{ExportRange, Result, export_message, visible_event_predicate};
 use axum::{
     Json, Router,
     body::{Body, Bytes},
@@ -280,9 +280,10 @@ async fn detail(
     let id = id(&value)?;
     tokio::task::spawn_blocking(move || {
         let db = open(&path).map_err(internal)?;
+        let visible = visible_event_predicate();
         let row: Option<(String, String, Option<String>, bool)> = db
             .query_row(
-                &format!("SELECT received_at,message,raw_message,{GAP_MARKER} FROM events e WHERE id=?1 AND revision_target IS NULL"),
+                &format!("SELECT received_at,message,raw_message,{GAP_MARKER} FROM events e WHERE id=?1 AND {visible}"),
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )

@@ -73,6 +73,27 @@ enum Command {
         #[arg(long, default_value_os_t = default_control())]
         control: PathBuf,
     },
+    /// Show the latest archived events as JSONL, newest reception ID first.
+    Events {
+        /// Local libvirt guest name.
+        #[arg(required_unless_present = "database", conflicts_with = "database")]
+        name: Option<String>,
+        /// History archive path.
+        #[arg(long)]
+        database: Option<PathBuf>,
+        /// Include events received at or after this RFC3339 instant.
+        #[arg(long)]
+        from: Option<String>,
+        /// Include events received before this RFC3339 instant.
+        #[arg(long)]
+        until: Option<String>,
+        /// Match this exact event type (for example, gap or log).
+        #[arg(long)]
+        kind: Option<String>,
+        /// Maximum number of matching events.
+        #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        limit: u32,
+    },
     Export {
         #[arg(long)]
         database: PathBuf,
@@ -130,6 +151,27 @@ fn run() -> Result<()> {
                 }
             };
             serve(target, database, max_bytes, control, assets, listen, no_web)
+        }
+        Command::Events {
+            name,
+            database,
+            from,
+            until,
+            kind,
+            limit,
+        } => {
+            let range = store::ExportRange::parse(from.as_deref(), until.as_deref())?;
+            let database = match database {
+                Some(path) => path,
+                None => default_archive(libvirt::resolve(name.as_deref().unwrap())?)?,
+            };
+            store::events(
+                &database,
+                &mut std::io::stdout().lock(),
+                &range,
+                kind.as_deref(),
+                limit,
+            )
         }
         Command::Export {
             database,

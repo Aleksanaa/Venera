@@ -91,6 +91,22 @@ Commands submit requests to the continuously running background process, which f
 
 Filters select already-produced records. The component, level, and target dimensions are intersected, while entries within one dimension are unioned. An empty array matches all values in that dimension. All three arrays in the default filter are empty. Targets support process instances and full executable paths.
 
+## Recent Archived Events
+
+Use `events` to inspect recent entries in a guest's archive or to query an archive by path:
+
+```sh
+venera-debug-host events win10 --kind gap --limit 20
+venera-debug-host events --database ./history.db --kind log \
+  --from 2026-11-10T08:00:00Z --until 2026-11-10T09:00:00Z
+```
+
+The guest name selects the same UUID-based archive as `serve`. `--kind` matches the workbench event's `type` exactly. The RFC3339 time range uses host reception time, including `--from` and excluding `--until`; either bound can be supplied on its own.
+
+Results are JSONL in descending archive ID order (newest received entry first). `--limit` defaults to 200 and accepts 1–1000 matching events. Each line contains the event `id` as a decimal string, `received_at`, and the full workbench `message`, including diagnostic reasons, source timestamps, and updated process attribution where present.
+
+Guest journal entries also include `recorded_at_ms` and `cursor` when available. Compare the guest recording time `recorded_at_ms` with the host reception time `received_at` to identify older entries replayed from the journal. The cursor contains `journal_id` and `position`; both `recorded_at_ms` and `position` are decimal strings.
+
 ## History Export
 
 ```sh

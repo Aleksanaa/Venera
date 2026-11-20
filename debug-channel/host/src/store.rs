@@ -649,6 +649,79 @@ impl ExportRange {
     }
 }
 
+pub(super) fn visible_event_predicate() -> &'static str {
+    "revision_target IS NULL"
+}
+
+pub(super) fn events(
+    path: &Path,
+    out: &mut impl Write,
+    range: &ExportRange,
+    kind: Option<&str>,
+    mut limit: u32,
+) -> Result<()> {
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(std::time::Duration::from_secs(2))?;
+    let visible = visible_event_predicate();
+    // Check reception time before accessing the projection. The active header
+    // cursor also keeps the row lookup on the same SQLite read snapshot.
+    let mut headers = db.prepare(&format!(
+        "SELECT id,received_at FROM events WHERE {visible} ORDER BY id DESC"
+    ))?;
+    let kind_filter = if kind.is_some() {
+        " AND json_extract(message,'$.type')=?2"
+    } else {
+        ""
+    };
+    let mut projection = db.prepare(&format!(
+        "SELECT message,raw_message FROM events WHERE id=?1{kind_filter}"
+    ))?;
+    let mut rows = headers.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let received: String = row.get(1)?;
+        if !range.contains(&received)? {
+            continue;
+        }
+        let read_event = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+        let event: Option<(String, Option<String>)> = match kind {
+            Some(kind) => projection.query_row(params![id, kind], read_event),
+            None => projection.query_row([id], read_event),
+        }
+        .optional()?;
+        let Some((message, raw)) = event else {
+            continue;
+        };
+        let message = export_message(&message)?;
+        let history = raw.and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+        let metadata = history.as_ref().and_then(|history| {
+            let recorded_at_ms = history.get("recorded_at_ms")?.as_str()?;
+            let cursor = history.get("cursor")?;
+            cursor.get("journal_id")?.as_str()?;
+            cursor.get("position")?.as_str()?;
+            Some((recorded_at_ms, cursor))
+        });
+        write!(
+            out,
+            "{{\"id\":\"{id}\",\"received_at\":{},\"message\":{message}",
+            serde_json::to_string(&received)?
+        )?;
+        if let Some((recorded_at_ms, cursor)) = metadata {
+            write!(
+                out,
+                ",\"recorded_at_ms\":{},\"cursor\":{cursor}",
+                serde_json::to_string(recorded_at_ms)?
+            )?;
+        }
+        writeln!(out, "}}")?;
+        limit -= 1;
+        if limit == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct ExportCursor {
     db: Connection,
     sql: String,
