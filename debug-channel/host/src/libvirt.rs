@@ -167,15 +167,26 @@ pub fn list() -> io::Result<()> {
 }
 
 pub enum Target {
-    Domain { uuid: FixedOpaque16, port: u32 },
+    Domain {
+        name: String,
+        uuid: FixedOpaque16,
+        port: u32,
+    },
     Direct(VsockConnector),
 }
 
 impl Connector for Target {
+    fn target(&self) -> Option<String> {
+        Some(match self {
+            Self::Direct(vsock) => vsock.description(),
+            Self::Domain { name, port, .. } => format!("{name}:{port}"),
+        })
+    }
+
     fn connect(&mut self, timeout: Duration) -> io::Result<Box<dyn Stream>> {
         match self {
             Self::Direct(vsock) => vsock.connect(timeout),
-            Self::Domain { uuid, port } => {
+            Self::Domain { uuid, port, .. } => {
                 let deadline = Instant::now() + timeout;
                 let cid = query_with_timeout(timeout, async { live_cid(&open().await?, *uuid).await })?
                     .ok_or_else(|| io::Error::other(format!("no live vsock CID for {uuid}")))?;

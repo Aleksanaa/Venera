@@ -301,8 +301,11 @@ fn installed_host_serves_its_bundled_dashboard() {
 fn live_endpoints_report_offline_guest() {
     let server = Server::start(false);
     let connection = server.json("/api/connection");
+    assert_eq!(connection["transport"], "VirtIO socket");
+    assert_eq!(connection["target"], "CID 42:49152");
     assert_eq!(connection["connected"], false);
     assert_eq!(connection["ready"], false);
+    assert!(connection["history"]["state"].is_string());
     let report = server.json("/api/system-info");
     assert_eq!(report["ok"], false);
     assert_eq!(report["request_id"], "web");

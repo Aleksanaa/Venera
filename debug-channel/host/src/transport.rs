@@ -11,6 +11,9 @@ impl<T: Read + Write + Send> Stream for T {}
 
 pub trait Connector: Send + 'static {
     fn connect(&mut self, timeout: Duration) -> io::Result<Box<dyn Stream>>;
+    fn target(&self) -> Option<String> {
+        None
+    }
 }
 
 pub struct VsockConnector {
@@ -18,6 +21,10 @@ pub struct VsockConnector {
 }
 
 impl VsockConnector {
+    pub fn description(&self) -> String {
+        format!("CID {}:{}", self.address.svm_cid, self.address.svm_port)
+    }
+
     pub fn new(cid: u32, port: u32) -> io::Result<Self> {
         if cid <= 2 || cid == u32::MAX {
             return Err(io::Error::new(
@@ -41,6 +48,10 @@ impl VsockConnector {
 }
 
 impl Connector for VsockConnector {
+    fn target(&self) -> Option<String> {
+        Some(self.description())
+    }
+
     fn connect(&mut self, timeout: Duration) -> io::Result<Box<dyn Stream>> {
         let deadline = Instant::now() + timeout;
         let fd = unsafe {

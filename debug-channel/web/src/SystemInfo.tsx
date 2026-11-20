@@ -14,11 +14,27 @@ import { type LocalizedMessage, reportMessage } from './reportMessages';
 
 type Connection = {
   transport: string;
+  target?: string | null;
   connected: boolean;
   last_received_at: string | null;
   protocol_version?: string | null;
   software_version?: string | null;
+  history?: {
+    state?: string;
+    cursor?: { journal_id: string; position: string } | null;
+  } | null;
 };
+
+const historyStates = {
+  connecting: 'historyConnecting',
+  negotiating: 'historyNegotiating',
+  syncing: 'historySyncing',
+  caught_up: 'historyCaughtUp',
+  paused: 'historyPaused',
+  waiting: 'historyWaiting',
+  storage_error: 'historyStorageError',
+  disconnected: 'historyDisconnected',
+} as const;
 type Report = {
   major: number;
   type: string;
@@ -61,6 +77,15 @@ export function SystemInfo() {
     return error === 'readSystemError' || error === 'collectError'
       ? t(error)
       : error;
+  }
+  function historyText(history?: Connection['history']) {
+    const state = history?.state;
+    if (!state) return '—';
+    const label = Object.hasOwn(historyStates, state)
+      ? t(historyStates[state as keyof typeof historyStates])
+      : state;
+    const position = history?.cursor?.position;
+    return position ? `${label} (#${position})` : label;
   }
   const [connection, setConnection] = useState<Connection | null>(null);
   const [report, setReport] = useState<Report | null>(null);
@@ -148,12 +173,20 @@ export function SystemInfo() {
                   <dd>{connection.transport}</dd>
                 </div>
                 <div>
+                  <dt>{t('guestTarget')}</dt>
+                  <dd>{connection.target ?? '—'}</dd>
+                </div>
+                <div>
                   <dt>{t('protocolVersion')}</dt>
                   <dd>{connection.protocol_version ?? '—'}</dd>
                 </div>
                 <div>
                   <dt>{t('softwareVersion')}</dt>
                   <dd>{connection.software_version ?? '—'}</dd>
+                </div>
+                <div>
+                  <dt>{t('historySync')}</dt>
+                  <dd>{historyText(connection.history)}</dd>
                 </div>
                 <div>
                   <dt>{t('lastReceived')}</dt>

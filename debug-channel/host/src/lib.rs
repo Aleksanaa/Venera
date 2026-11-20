@@ -135,7 +135,7 @@ fn run() -> Result<()> {
                             path
                         }
                     };
-                    (libvirt::Target::Domain { uuid, port }, database)
+                    (libvirt::Target::Domain { name, uuid, port }, database)
                 }
                 None => (
                     libvirt::Target::Direct(transport::VsockConnector::new(cid.unwrap(), port)?),
@@ -644,6 +644,7 @@ fn collect(
         listener,
         _cleanup,
     } = collector;
+    let target = connector.target();
     let mut initial_stream = connector.connect(Duration::from_millis(200)).ok();
     let connector = Arc::new(Mutex::new(connector));
     let history_status = Arc::new(Mutex::new(json!({"state":"connecting"})));
@@ -727,7 +728,7 @@ fn collect(
             let connection = |client: &Client| {
                 let endpoint = client.peer().endpoint();
                 json!({
-                    "transport": "VirtIO socket",
+                    "target":target, "transport": "VirtIO socket",
                     "connected": guest.is_some(),
                     "last_received_at": last_received_at,
                     "history": history_status.lock().unwrap().clone(),

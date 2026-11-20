@@ -38,8 +38,13 @@ function json(body: unknown, status = 200) {
 
 const connection = {
   transport: 'VirtIO socket',
+  target: 'CID 73:49152',
   connected: true,
   last_received_at: null,
+  history: {
+    state: 'caught_up',
+    cursor: { journal_id: 'journal-1', position: '128' },
+  },
 };
 
 function deferredResponse() {
@@ -68,6 +73,8 @@ test('采集提示贯穿连接与报告读取，完成后展示报告', async ()
   expect(screen.getByRole('button', { name: '正在刷新' })).toBeDisabled();
   await act(async () => connectionResponse.resolve(json(connection)));
   expect(screen.getByText('VirtIO socket')).toBeVisible();
+  expect(screen.getByText('CID 73:49152')).toBeVisible();
+  expect(screen.getByText('已同步 (#128)')).toBeVisible();
   expect(
     screen.getByRole('status', { name: '正在采集系统信息…' }),
   ).toBeVisible();
@@ -284,6 +291,7 @@ test('展示连接与诊断，刷新期间保留报告，失败后重试更新�
   expect(screen.getByText('VirtIO socket')).toBeVisible();
   expect(screen.queryByText('通道名称')).not.toBeInTheDocument();
   expect(screen.queryByText('接收端 Socket')).not.toBeInTheDocument();
+  expect(screen.getByText('CID 73:49152')).toBeVisible();
   expect(screen.getByText(window.location.href)).toBeVisible();
   expect(screen.getByText('等待连接')).toBeVisible();
   expect(screen.getByText('等待首条消息')).toBeVisible();
@@ -377,7 +385,14 @@ test('系统报告保持本次采集直到用户刷新', async () => {
     'fetch',
     vi.fn(async (url: string) => {
       calls++;
-      if (url === '/api/connection') return json(connection);
+      if (url === '/api/connection')
+        return json({
+          transport: 'VirtIO socket',
+          target: 'win10:49152',
+          connected: true,
+          last_received_at: null,
+          history: { state: 'syncing', cursor: null },
+        });
       return json({
         ...report,
         collected_at: calls > 2 ? '2026-11-11T11:00:00Z' : report.collected_at,
@@ -404,7 +419,16 @@ test.each([200, 503])(
       vi.fn(async (url: string) => {
         if (url === '/api/connection')
           return recovered
-            ? json(connection)
+            ? json({
+                transport: 'VirtIO socket',
+                target: 'win10:49152',
+                connected: true,
+                last_received_at: null,
+                history: {
+                  state: 'paused',
+                  cursor: { journal_id: 'journal-1', position: '7' },
+                },
+              })
             : json(
                 {
                   ok: false,
@@ -426,9 +450,11 @@ test.each([200, 503])(
     expect(await screen.findByText('Graphics')).toBeVisible();
     expect(screen.queryByText('等待连接')).not.toBeInTheDocument();
     expect(screen.queryByText('已连接')).not.toBeInTheDocument();
+    expect(screen.queryByText('连接目标')).not.toBeInTheDocument();
     recovered = true;
     await user.click(screen.getByRole('button', { name: '刷新' }));
     expect(await screen.findByText('已连接')).toBeVisible();
-    expect(screen.getByText('VirtIO socket')).toBeVisible();
+    expect(screen.getByText('win10:49152')).toBeVisible();
+    expect(screen.getByText('来宾端已暂停转发 (#7)')).toBeVisible();
   },
 );

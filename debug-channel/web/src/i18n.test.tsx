@@ -176,8 +176,13 @@ test('language changes preserve an ongoing system collection and display its ret
     if (input === '/api/connection')
       return json({
         transport: 'VirtIO socket',
+        target: 'win10:49152',
         connected: true,
         last_received_at: null,
+        history: {
+          state: 'caught_up',
+          cursor: { journal_id: 'journal-1', position: '42' },
+        },
       });
     return json({ events: [event], oldest_id: '2', latest_id: '2' });
   });
@@ -186,6 +191,8 @@ test('language changes preserve an ongoing system collection and display its ret
   render(<App />);
   await user.click(screen.getByRole('tab', { name: 'System information' }));
   expect(await screen.findByText('VirtIO socket')).toBeVisible();
+  expect(await screen.findByText('win10:49152')).toBeVisible();
+  expect(screen.getByText('Caught up (#42)')).toBeVisible();
   expect(
     screen.getByRole('status', { name: 'Collecting system information…' }),
   ).toBeVisible();
@@ -193,6 +200,7 @@ test('language changes preserve an ongoing system collection and display its ret
     screen.getByRole('combobox', { name: 'Language' }),
     'zh-CN',
   );
+  expect(screen.getByText('已同步 (#42)')).toBeVisible();
   expect(
     screen.getByRole('status', { name: '正在采集系统信息…' }),
   ).toBeVisible();
