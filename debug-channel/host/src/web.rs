@@ -523,6 +523,7 @@ pub async fn serve(
         .fallback_service(static_files)
         .with_state(database);
     let addr = listener.local_addr()?;
+    tracing::info!("Web dashboard listening at http://{addr}/");
     let app = app.layer(middleware::from_fn_with_state(
         addr,
         require_dashboard_authority,

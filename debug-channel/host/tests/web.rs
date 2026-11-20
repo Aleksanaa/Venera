@@ -88,6 +88,11 @@ impl Server {
             .arg("--control")
             .arg(dir.path().join("control.sock"))
             .stdout(Stdio::null());
+        if installed {
+            command
+                .env_remove("RUST_LOG")
+                .stderr(std::fs::File::create(dir.path().join("host.log")).unwrap());
+        }
         let child = command.spawn().unwrap();
         let mut server = Self { child, addr, dir };
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -288,6 +293,8 @@ fn wildcard_listener_uses_the_connections_local_destination() {
 fn installed_host_serves_its_bundled_dashboard() {
     let server = Server::launch(false, true);
     assert_eq!(server.get("/"), (200, "<h1>History</h1>".into()));
+    let log = std::fs::read_to_string(server.dir.path().join("host.log")).unwrap();
+    assert!(log.contains(&format!("http://{}/", server.addr)), "{log}");
 }
 
 #[test]

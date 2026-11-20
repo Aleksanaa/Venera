@@ -102,6 +102,7 @@ fn run() -> Result<()> {
             listen,
             no_web,
         } => {
+            tracing::info!(domain = name.as_deref(), cid, port, "Starting host service");
             let (target, database) = match name {
                 Some(name) => {
                     let uuid = libvirt::resolve(&name)?;
@@ -642,6 +643,7 @@ fn collect(
                     client.connect();
                     status_sent = false;
                     guest = Some(stream);
+                    tracing::info!("Guest transport connected");
                     diagnostics.append(
                         json!({"major":1,"type":"host.connection","connected":true}),
                         None,
@@ -726,6 +728,7 @@ fn collect(
                 }
             }
             if disconnected {
+                tracing::info!("Guest transport disconnected");
                 guest = None;
                 client.disconnect();
                 let mut event = json!({"major":1,"type":"host.connection","connected":false});
