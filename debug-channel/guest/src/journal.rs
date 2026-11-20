@@ -1322,6 +1322,7 @@ impl Journal {
         self.sync_directory()?;
         self.disk_bytes = self.disk_bytes - self.metadata_size + charge;
         self.metadata_size = charge;
+        let removed_names = !self.retired.is_empty();
         for (path, charge) in self.retired.drain(..) {
             #[cfg(test)]
             tests::interrupt("cleanup")?;
@@ -1329,7 +1330,10 @@ impl Journal {
             self.disk_bytes -= charge;
         }
         self.published_bytes = self.disk_bytes;
-        self.sync_directory()
+        if removed_names {
+            self.sync_directory()?;
+        }
+        Ok(())
     }
 
     fn sync_directory(&self) -> io::Result<()> {
@@ -1586,6 +1590,7 @@ impl Journal {
             for key in victims {
                 self.remove_segment(key)?;
             }
+            let mut created_name = false;
             for (first, end, size) in groups {
                 let record = &records[first];
                 let position = record.cursor.position.0;
@@ -1601,6 +1606,7 @@ impl Journal {
                     .write(true)
                     .create_new(key == position)
                     .open(&path)?;
+                created_name |= key == position;
                 let mut segment = self.take_segment(key).unwrap_or(Segment {
                     alternate: false,
                     charge: 0,
@@ -1621,7 +1627,6 @@ impl Journal {
                 #[cfg(test)]
                 tests::interrupt("sync")?;
                 file.sync_all()?;
-                self.sync_directory()?;
                 #[cfg(test)]
                 tests::shared_budget::observe(&path, &self.root.join("metadata.json"));
                 self.disk_bytes -= segment.charge;
@@ -1642,6 +1647,10 @@ impl Journal {
                     segment.bytes += length as u64;
                 }
                 self.insert_segment(key, segment);
+            }
+            // Make new segment names durable together before the manifest references them.
+            if created_name {
+                self.sync_directory()?;
             }
             self.persist_metadata()?;
             Ok(())
