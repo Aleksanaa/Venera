@@ -186,8 +186,7 @@ pub(super) unsafe fn process_lifecycle(
     }))
 }
 
-unsafe fn process_event(record: &EVENT_RECORD, state: &Shared) -> bool {
-    let mut state = state.lock().unwrap();
+unsafe fn process_event(record: &EVENT_RECORD, state: &mut State) -> bool {
     let boot = state.boot_id.parse().unwrap_or(0);
     if let Ok(Some(key)) = process_start_key(record) {
         state.processes.apply(crate::ancestry::Lifecycle::Context {
@@ -208,35 +207,79 @@ unsafe fn process_event(record: &EVENT_RECORD, state: &Shared) -> bool {
     }
 }
 
-unsafe extern "system" fn event(record: *mut EVENT_RECORD) {
-    let record = &*record;
-    let id = record.EventHeader.ProviderId;
-    let (state, decoder) = &mut *(record.UserContext as *mut (Shared, Decoder));
-    if same_guid(id, PROCESS_PROVIDER) {
-        if !process_event(record, state) {
-            let mut state = state.lock().unwrap();
+struct LiveReader {
+    state: Shared,
+    decoder: Decoder,
+    failure: Option<io::Error>,
+}
+
+fn lock_state(state: &Shared) -> io::Result<std::sync::MutexGuard<'_, State>> {
+    state
+        .lock()
+        .map_err(|_| io::Error::other("ETW collector state is poisoned"))
+}
+
+fn trace_work<T>(message: &'static str, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(result) => result,
+        Err(payload) => {
+            // A custom panic payload may itself panic on drop.
+            std::mem::forget(payload);
+            Err(io::Error::other(message))
+        }
+    }
+}
+
+unsafe fn consume_event(record: &EVENT_RECORD, reader: &mut LiveReader) -> io::Result<()> {
+    let state = &reader.state;
+    if same_guid(record.EventHeader.ProviderId, PROCESS_PROVIDER) {
+        let mut state = lock_state(state)?;
+        if !process_event(record, &mut state) {
             let count = state.status.loss["process_event_parse_errors"]
                 .as_u64()
                 .unwrap_or(0)
-                + 1;
+                .saturating_add(1);
             state.status.loss["process_event_parse_errors"] = serde_json::json!(count);
         }
-        return;
+        return Ok(());
     }
-    let boot = state.lock().unwrap().boot_id.parse().unwrap_or(0);
-    match decode_record_from(record, boot, recorder_message(), decoder) {
+    let boot = lock_state(state)?.boot_id.parse().unwrap_or(0);
+    match decode_record_from(record, boot, recorder_message(), &mut reader.decoder) {
         Ok(Some(capture)) => accept(state, capture),
         Ok(None) => (),
         Err(error) => {
-            let mut state = state.lock().unwrap();
+            let mut state = lock_state(state)?;
             let count = state.status.loss["kernel_event_parse_errors"]
                 .as_u64()
                 .unwrap_or(0)
-                + 1;
+                .saturating_add(1);
             state.status.loss["kernel_event_parse_errors"] = serde_json::json!(count);
             state.status.health["kernel_decode"] = serde_json::json!({"error":error.to_string()});
         }
     }
+    Ok(())
+}
+
+unsafe extern "system" fn event(record: *mut EVENT_RECORD) {
+    let Some(record) = record.as_ref() else { return };
+    let Some(reader) = record.UserContext.cast::<LiveReader>().as_mut() else {
+        return;
+    };
+    if reader.failure.is_none() {
+        // Capture acceptance takes the shared mutex again, after decoding.
+        reader.failure = trace_work("Live ETW event processing panicked", || {
+            consume_event(record, reader)
+        })
+        .err();
+    }
+}
+
+unsafe extern "system" fn live_buffer(log: *mut EVENT_TRACE_LOGFILEW) -> u32 {
+    u32::from(
+        log.as_ref()
+            .and_then(|log| log.Context.cast::<LiveReader>().as_ref())
+            .is_some_and(|reader| reader.failure.is_none()),
+    )
 }
 
 #[cfg(test)]
@@ -435,10 +478,10 @@ pub(super) unsafe fn decode_record_from(
 }
 
 pub fn collect(state: Shared) {
-    while !stopped() {
+    while !stopped() && !state.is_poisoned() {
         collect_once(state.clone());
         for _ in 0..10 {
-            if stopped() {
+            if stopped() || state.is_poisoned() {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
@@ -476,10 +519,11 @@ fn collect_once(state: Shared) {
             }
         }
         if code != 0 {
-            let mut s = state.lock().unwrap();
-            s.status.health["etw"] = serde_json::json!({"error":code});
-            s.status.health["process_events"] = serde_json::json!("stopped");
-            s.notify();
+            if let Ok(mut s) = lock_state(&state) {
+                s.status.health["etw"] = serde_json::json!({"error":code});
+                s.status.health["process_events"] = serde_json::json!("stopped");
+                s.notify();
+            }
             return;
         }
         let params = ENABLE_TRACE_PARAMETERS {
@@ -498,88 +542,161 @@ fn collect_once(state: Shared) {
             &params,
         );
         {
-            let mut s = state.lock().unwrap();
+            let Ok(mut s) = lock_state(&state) else {
+                ControlTraceW(session, name.as_ptr(), props, EVENT_TRACE_CONTROL_STOP);
+                return;
+            };
             s.status.health["process_events"] = if process_code == 0 {
                 serde_json::json!("collecting")
             } else {
                 serde_json::json!({"error":process_code})
             };
         }
-        process::update_ancestry(&state);
         let mut logfile: EVENT_TRACE_LOGFILEW = std::mem::zeroed();
         logfile.LoggerName = name.as_ptr() as *mut u16;
         logfile.Anonymous1.ProcessTraceMode =
             PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
         logfile.Anonymous2.EventRecordCallback = Some(event);
-        let mut context = (state.clone(), Decoder::default());
-        logfile.Context = (&mut context as *mut (Shared, Decoder)).cast();
-        let trace = OpenTraceW(&mut logfile);
-        if trace.Value == u64::MAX {
-            {
-                let mut s = state.lock().unwrap();
-                s.status.health["etw"] = serde_json::json!({"error":error().to_string()});
-                s.status.health["process_events"] = serde_json::json!("stopped");
-                s.notify();
+        logfile.BufferCallback = Some(live_buffer);
+        let mut context = LiveReader {
+            state: state.clone(),
+            decoder: Decoder::default(),
+            failure: None,
+        };
+        logfile.Context = (&mut context as *mut LiveReader).cast();
+        let ancestry = trace_work("ETW ancestry initialization panicked", || {
+            process::update_ancestry(&state);
+            Ok(())
+        });
+        let trace = match ancestry.and_then(|()| {
+            let trace = OpenTraceW(&mut logfile);
+            if trace.Value == u64::MAX {
+                Err(error())
+            } else {
+                Ok(trace)
             }
-            ControlTraceW(session, name.as_ptr(), props, EVENT_TRACE_CONTROL_STOP);
-            return;
-        }
-        {
-            let mut s = state.lock().unwrap();
+        }) {
+            Ok(trace) => trace,
+            Err(error) => {
+                ControlTraceW(session, name.as_ptr(), props, EVENT_TRACE_CONTROL_STOP);
+                if let Ok(mut s) = lock_state(&state) {
+                    s.status.health["etw"] = serde_json::json!({"error":error.to_string()});
+                    s.status.health["process_events"] = serde_json::json!("stopped");
+                    s.notify();
+                }
+                return;
+            }
+        };
+        if let Ok(mut s) = lock_state(&state) {
             s.status.health["etw"] = serde_json::json!("collecting");
             s.notify();
         }
         let trace_value = trace.Value;
+        // ProcessTrace is the sole callback caller; the stack context stays live through join.
         let reader = std::thread::spawn(move || {
             let trace = PROCESSTRACE_HANDLE { Value: trace_value };
             ProcessTrace(&trace, 1, std::ptr::null(), std::ptr::null())
         });
         let mut maintenance = std::time::Instant::now();
         let mut reported_loss = 0;
-        while !stopped() && !reader.is_finished() {
+        let mut maintenance_error = None;
+        while !stopped() && !state.is_poisoned() && !reader.is_finished() {
             std::thread::sleep(std::time::Duration::from_millis(200));
             if maintenance.elapsed() < std::time::Duration::from_secs(5) {
                 continue;
             }
             maintenance = std::time::Instant::now();
             if ControlTraceW(session, name.as_ptr(), props, EVENT_TRACE_CONTROL_QUERY) == 0 {
-                retain_loss(&state, &mut reported_loss, (*props).EventsLost);
+                if let Err(error) = retain_loss(&state, &mut reported_loss, (*props).EventsLost) {
+                    maintenance_error = Some(error);
+                    break;
+                }
             }
-            let mut s = state.lock().unwrap();
+            let Ok(mut s) = lock_state(&state) else { break };
             let boundary = clock::filetime().saturating_sub(60 * 10_000_000);
             s.processes.retire_before(boundary);
         }
-        if ControlTraceW(session, name.as_ptr(), props, EVENT_TRACE_CONTROL_STOP) == 0 {
-            retain_loss(&state, &mut reported_loss, (*props).EventsLost);
-        }
+        let stopped_trace = ControlTraceW(session, name.as_ptr(), props, EVENT_TRACE_CONTROL_STOP);
         CloseTrace(trace);
         let outcome = reader.join();
-        let mut s = state.lock().unwrap();
-        s.status.health["etw"] = match outcome {
-            Ok(0) if stopped() => serde_json::json!("stopped"),
-            Ok(0) => serde_json::json!({"error":"Event collection ended"}),
-            Ok(code) => serde_json::json!({"error":code}),
-            Err(_) => serde_json::json!({"error":"Event collection thread failed"}),
+        let final_loss = if stopped_trace == 0 {
+            retain_loss(&state, &mut reported_loss, (*props).EventsLost).err()
+        } else {
+            None
+        };
+        let Ok(mut s) = lock_state(&state) else { return };
+        let failure = context.failure.or(maintenance_error).or(final_loss);
+        s.status.health["etw"] = match (failure, outcome) {
+            (Some(error), _) => serde_json::json!({"error":error.to_string()}),
+            (None, Ok(0)) if stopped() => serde_json::json!("stopped"),
+            (None, Ok(0)) => serde_json::json!({"error":"Event collection ended"}),
+            (None, Ok(code)) => serde_json::json!({"error":code}),
+            (None, Err(_)) => serde_json::json!({"error":"Event collection thread failed"}),
         };
         s.status.health["process_events"] = serde_json::json!("stopped");
         s.notify();
     }
 }
 
-fn retain_loss(state: &Shared, previous: &mut u32, total: u32) {
+fn retain_loss(state: &Shared, previous: &mut u32, total: u32) -> io::Result<()> {
     let gap = {
-        let mut state = state.lock().unwrap();
+        let mut state = lock_state(state)?;
         state.status.loss["etw_events_lost"] = serde_json::json!(total);
         crate::collector::etw_loss(&state.stream_id, previous, total)
     };
     if let Some(gap) = gap {
-        retain_event(state, gap);
+        trace_work("ETW loss reporting panicked", || {
+            retain_event(state, gap);
+            Ok(())
+        })?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_etw_callback_continues_after_decode_error_and_stops_on_poison() {
+        let state = Shared::new(Mutex::new(State::new("live-test".into(), true)));
+        let mut reader = LiveReader {
+            state: state.clone(),
+            decoder: Decoder::default(),
+            failure: None,
+        };
+        unsafe {
+            let mut record: EVENT_RECORD = std::mem::zeroed();
+            let mut log: EVENT_TRACE_LOGFILEW = std::mem::zeroed();
+            let context = std::ptr::addr_of_mut!(reader).cast();
+            record.UserContext = context;
+            log.Context = context;
+            record.EventHeader.ProviderId = KERNEL_PROVIDER;
+
+            event(&mut record);
+            assert_eq!(live_buffer(&mut log), 1);
+            assert_eq!(
+                state.lock().unwrap().status.loss["kernel_event_parse_errors"],
+                1
+            );
+
+            let poisoned = state.clone();
+            assert!(std::thread::spawn(move || {
+                let _guard = poisoned.lock().unwrap();
+                panic!("poison the live collector");
+            })
+            .join()
+            .is_err());
+
+            record.EventHeader.ProviderId = PROCESS_PROVIDER;
+            event(&mut record);
+            assert_eq!(live_buffer(&mut log), 0);
+            assert_eq!(
+                reader.failure.unwrap().to_string(),
+                "ETW collector state is poisoned"
+            );
+        }
+    }
 
     fn user_payload(id: u16, created: u64, sequence: u64) -> Vec<u8> {
         let mut bytes = Vec::new();

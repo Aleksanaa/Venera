@@ -73,17 +73,29 @@ struct Reader<'a> {
 }
 
 unsafe extern "system" fn file_event(event: *mut EVENT_RECORD) {
-    let event = &*event;
-    let reader = &mut *(event.UserContext as *mut Reader<'_>);
+    let Some(event) = event.as_ref() else { return };
+    let Some(reader) = event.UserContext.cast::<Reader<'_>>().as_mut() else {
+        return;
+    };
     if reader.failure.is_none() {
-        reader.ordinal += 1;
-        reader.failure = (reader.visit)(event, reader.boot, reader.ordinal).err();
+        let Some(ordinal) = reader.ordinal.checked_add(1) else {
+            reader.failure = Some(io::Error::other("ETW file event ordinal overflow"));
+            return;
+        };
+        reader.ordinal = ordinal;
+        reader.failure = trace_work("ETW file visitor panicked", || {
+            (reader.visit)(event, reader.boot, ordinal)
+        })
+        .err();
     }
 }
 
 unsafe extern "system" fn buffer(log: *mut EVENT_TRACE_LOGFILEW) -> u32 {
-    let reader = &*((*log).Context as *const Reader<'_>);
-    u32::from(reader.failure.is_none())
+    u32::from(
+        log.as_ref()
+            .and_then(|log| log.Context.cast::<Reader<'_>>().as_ref())
+            .is_some_and(|reader| reader.failure.is_none()),
+    )
 }
 
 pub fn read(
@@ -672,6 +684,51 @@ mod tests {
     use super::*;
     use std::{fs, time::Duration};
 
+    #[test]
+    fn file_etw_callback_preserves_visitor_failure_and_cancels_buffer() {
+        for (panics, kind, message) in [
+            (false, io::ErrorKind::WouldBlock, "waiting for checkpoint"),
+            (true, io::ErrorKind::Other, "ETW file visitor panicked"),
+        ] {
+            let mut delivered = Vec::new();
+            let mut visit = |_: &EVENT_RECORD, boot, ordinal| {
+                delivered.push((boot, ordinal));
+                if ordinal == 2 {
+                    if panics {
+                        panic!("file visitor failed");
+                    }
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "waiting for checkpoint",
+                    ));
+                }
+                Ok(())
+            };
+            let mut reader = Reader {
+                visit: &mut visit,
+                boot: 42,
+                ordinal: 0,
+                failure: None,
+            };
+            unsafe {
+                let mut record: EVENT_RECORD = std::mem::zeroed();
+                let mut log: EVENT_TRACE_LOGFILEW = std::mem::zeroed();
+                let context = std::ptr::addr_of_mut!(reader).cast();
+                record.UserContext = context;
+                log.Context = context;
+
+                file_event(&mut record);
+                assert_eq!(buffer(&mut log), 1);
+                file_event(&mut record);
+                file_event(&mut record);
+                assert_eq!(buffer(&mut log), 0);
+            }
+            let failure = reader.failure.unwrap();
+            assert_eq!(failure.kind(), kind);
+            assert_eq!(failure.to_string(), message);
+            assert_eq!(delivered, [(42, 1), (42, 2)]);
+        }
+    }
     #[test]
     fn recorded_loss_preserves_trace_header_counters() {
         let mut log: EVENT_TRACE_LOGFILEW = unsafe { std::mem::zeroed() };
