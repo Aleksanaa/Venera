@@ -32,7 +32,11 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import veneraLogo from '../../../docs/venera.svg';
 import { type MessageKey } from './catalog';
-import { EventDetails, type LogEvent } from './EventDetails';
+import {
+  EventDetails,
+  type LogEvent,
+  type ProcessInstanceSelection,
+} from './EventDetails';
 import { enumLabel, formatDate, i18n } from './i18n';
 import { LanguageSelect } from './LanguageSelect';
 import { SystemInfo } from './SystemInfo';
@@ -69,7 +73,7 @@ const labels = {
   from: 'from',
   until: 'until',
 } as const satisfies Record<keyof Filters, MessageKey>;
-function query(filters: Filters) {
+function query(filters: Filters, instance: ProcessInstanceSelection | null) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
     if (value)
@@ -79,6 +83,15 @@ function query(filters: Filters) {
           ? new Date(value).toISOString()
           : value,
       );
+  }
+  if (instance) {
+    params.set('pid', String(instance.pid));
+    params.set('start_time_filetime', instance.start_time_filetime);
+    if (instance.boot_time_filetime)
+      params.set('boot_time_filetime', instance.boot_time_filetime);
+    if (instance.start_key && instance.boot_time_filetime)
+      params.set('start_key', instance.start_key);
+    params.set('include_descendants', String(instance.include_descendants));
   }
   return params.toString();
 }
@@ -147,6 +160,8 @@ export function App() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [draft, setDraft] = useState(empty);
   const [filters, setFilters] = useState(empty);
+  const [processInstance, setProcessInstance] =
+    useState<ProcessInstanceSelection | null>(null);
   const [events, setEvents] = useState<LogEvent[]>([]);
   const [following, setFollowing] = useState(true);
   const follow = useRef(true);
@@ -174,14 +189,26 @@ export function App() {
     x: number;
     width: number;
   } | null>(null);
-  const params = query(filters);
-  const filterSummary =
-    (Object.keys(labels) as (keyof Filters)[])
-      .filter((key) => filters[key])
-      .map((key) =>
-        t('filterSummary', { label: t(labels[key]), value: filters[key] }),
-      )
-      .join(' · ') || t('allEvents');
+  const params = query(filters, processInstance);
+  const filterItems = (Object.keys(labels) as (keyof Filters)[])
+    .filter((key) => filters[key])
+    .map((key) =>
+      t('filterSummary', { label: t(labels[key]), value: filters[key] }),
+    );
+  if (processInstance) {
+    filterItems.push(
+      t('filterSummary', {
+        label: t('processInstance'),
+        value: t(
+          processInstance.include_descendants
+            ? 'processTreeFilterLabel'
+            : 'processFilterLabel',
+          { pid: processInstance.pid },
+        ),
+      }),
+    );
+  }
+  const filterSummary = filterItems.join(' · ') || t('allEvents');
   const columnTemplate = `${columnWidths
     .slice(0, 4)
     .map((width) => `${width}px`)
@@ -445,6 +472,10 @@ export function App() {
       detailError={
         detailError === 'readLogsError' ? t('readLogsError') : detailError
       }
+      onSelectProcessInstance={(selection) => {
+        setProcessInstance(selection);
+        if (narrow) setDrawer(null);
+      }}
     />
   );
 
@@ -573,6 +604,7 @@ export function App() {
                           ? 'datetime-local'
                           : 'text'
                       }
+                      step={key === 'from' || key === 'until' ? 1 : undefined}
                       value={draft[key]}
                       onChange={(_, data) =>
                         setDraft((previous) => ({
@@ -596,6 +628,7 @@ export function App() {
                   onClick={() => {
                     setDraft(empty);
                     setFilters(empty);
+                    setProcessInstance(null);
                   }}
                 >
                   {t('reset')}
@@ -607,8 +640,19 @@ export function App() {
             </form>
           </section>
         )}
-        <div className="filter-summary" title={filterSummary}>
-          {filterSummary}
+        <div className="filter-summary-row">
+          <div className="filter-summary" title={filterSummary}>
+            {filterSummary}
+          </div>
+          {processInstance && (
+            <Button
+              size="small"
+              appearance="subtle"
+              onClick={() => setProcessInstance(null)}
+            >
+              {t('clearProcessFilter')}
+            </Button>
+          )}
         </div>
         {error && (
           <MessageBar intent="error">

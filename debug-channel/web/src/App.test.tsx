@@ -82,10 +82,10 @@ test('筛选组件、级别、程序、正文和时间，并导出当前结果',
   await user.type(screen.getByLabelText('程序'), 'demo.exe');
   await user.type(screen.getByLabelText('正文搜索'), '设备');
   fireEvent.change(screen.getByLabelText('开始时间'), {
-    target: { value: '2026-11-11T00:00' },
+    target: { value: '2026-11-11T00:00:05' },
   });
   fireEvent.change(screen.getByLabelText('结束时间'), {
-    target: { value: '2026-11-12T00:00' },
+    target: { value: '2026-11-12T00:00:45' },
   });
   await user.click(screen.getByRole('button', { name: '应用筛选' }));
   expect(await screen.findByText('设备重试 恢复成功')).toBeInTheDocument();
@@ -105,8 +105,8 @@ test('筛选组件、级别、程序、正文和时间，并导出当前结果',
     level: 'error',
     program: 'demo.exe',
     q: '设备',
-    from: new Date('2026-11-11T00:00').toISOString(),
-    until: new Date('2026-11-12T00:00').toISOString(),
+    from: new Date('2026-11-11T00:00:05').toISOString(),
+    until: new Date('2026-11-12T00:00:45').toISOString(),
   });
 });
 
@@ -857,4 +857,78 @@ test('拖动和键盘调整详情宽度，并随工作区变化收敛', async ()
   ).mockReturnValue({ width: 800 } as DOMRect);
   fireEvent(window, new Event('resize'));
   expect(handle).toHaveAttribute('aria-valuenow', '480');
+});
+
+test('从详情页筛选特定进程实例及子进程，并可清除恢复全部事件', async () => {
+  const rootEvent = {
+    ...first,
+    message: {
+      ...first.message,
+      process: {
+        pid: 42,
+        start_time_filetime: '134124000000000000',
+        boot_time_filetime: '134123000000000000',
+        start_key: '99',
+        exe_path: 'C:\\demo.exe',
+      },
+    },
+  };
+  const childEvent = {
+    ...second,
+    message: {
+      ...second.message,
+      text: '子进程渲染任务',
+      process: {
+        pid: 84,
+        start_time_filetime: '134124000050000000',
+        exe_path: 'C:\\worker.exe',
+      },
+    },
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: string) => {
+      const url = new URL(input, 'http://localhost');
+      if (url.pathname === '/api/events/9007199254740993')
+        return response(rootEvent);
+      const p = url.searchParams;
+      if (
+        p.get('pid') === '42' &&
+        p.get('start_time_filetime') === '134124000000000000' &&
+        p.get('boot_time_filetime') === '134123000000000000' &&
+        p.get('start_key') === '99' &&
+        p.get('include_descendants') === 'true'
+      ) {
+        return page([childEvent]);
+      }
+      return page([rootEvent]);
+    }),
+  );
+  const user = userEvent.setup();
+  render(<App />);
+  const history = screen.getByRole('region', { name: '事件历史' });
+  await user.click(
+    await within(history).findByRole('button', {
+      name: '查看事件 9007199254740993',
+    }),
+  );
+  await user.click(
+    await screen.findByRole('button', { name: '筛选此进程及子进程' }),
+  );
+  expect(await within(history).findByText('子进程渲染任务')).toBeVisible();
+  expect(screen.getByText('进程实例：进程 42（含子进程）')).toBeInTheDocument();
+  const exportUrl = new URL(
+    screen.getByRole('link', { name: '导出 JSONL' }).getAttribute('href') ?? '',
+    'http://localhost',
+  );
+  expect(Object.fromEntries(exportUrl.searchParams)).toEqual({
+    pid: '42',
+    start_time_filetime: '134124000000000000',
+    boot_time_filetime: '134123000000000000',
+    start_key: '99',
+    include_descendants: 'true',
+  });
+  await user.click(screen.getByRole('button', { name: '清除进程实例筛选' }));
+  expect(await within(history).findByText('帧提交完成')).toBeVisible();
+  expect(screen.getByText('全部事件')).toBeVisible();
 });

@@ -11,6 +11,15 @@ import { useTranslation } from 'react-i18next';
 import { enumLabel, formatDate } from './i18n';
 import './EventDetails.css';
 
+export type ProcessInstanceSelection = {
+  pid: number;
+  start_time_filetime: string;
+  boot_time_filetime?: string;
+  start_key?: string;
+  exe_path?: string;
+  include_descendants: boolean;
+};
+
 export type LogEvent = {
   id: string;
   managed_gap?: boolean;
@@ -20,7 +29,13 @@ export type LogEvent = {
     component?: string;
     level?: string;
     text?: string;
-    process?: { pid?: number; start_time_filetime?: string; exe_path?: string };
+    process?: {
+      pid?: number;
+      start_time_filetime?: string;
+      boot_time_filetime?: string;
+      start_key?: string;
+      exe_path?: string;
+    };
     [key: string]: unknown;
   };
   raw_message: string;
@@ -29,6 +44,7 @@ export type LogEvent = {
 export type EventDetailsProps = {
   selected?: LogEvent | null;
   detailError?: string;
+  onSelectProcessInstance?: (selection: ProcessInstanceSelection) => void;
 };
 
 type DetailTab = 'overview' | 'metadata' | 'raw';
@@ -38,7 +54,11 @@ const tabLabels = {
   raw: 'raw',
 } as const;
 
-export function EventDetails({ selected, detailError }: EventDetailsProps) {
+export function EventDetails({
+  selected,
+  detailError,
+  onSelectProcessInstance,
+}: EventDetailsProps) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<DetailTab>('overview');
   const [copyState, setCopyState] = useState<'' | 'copied' | 'copyFailed'>('');
@@ -113,6 +133,46 @@ export function EventDetails({ selected, detailError }: EventDetailsProps) {
                   <dt>{t('processId')}</dt>
                   <dd>{selected.message.process?.pid ?? '—'}</dd>
                 </dl>
+                {onSelectProcessInstance &&
+                  selected.message.process?.pid !== undefined &&
+                  selected.message.process.start_time_filetime && (
+                    <div className="event-details-actions">
+                      <Button
+                        size="small"
+                        onClick={() =>
+                          onSelectProcessInstance({
+                            pid: selected.message.process!.pid!,
+                            start_time_filetime:
+                              selected.message.process!.start_time_filetime!,
+                            boot_time_filetime:
+                              selected.message.process!.boot_time_filetime,
+                            start_key: selected.message.process!.start_key,
+                            exe_path: selected.message.process!.exe_path,
+                            include_descendants: false,
+                          })
+                        }
+                      >
+                        {t('filterProcess')}
+                      </Button>
+                      <Button
+                        size="small"
+                        onClick={() =>
+                          onSelectProcessInstance({
+                            pid: selected.message.process!.pid!,
+                            start_time_filetime:
+                              selected.message.process!.start_time_filetime!,
+                            boot_time_filetime:
+                              selected.message.process!.boot_time_filetime,
+                            start_key: selected.message.process!.start_key,
+                            exe_path: selected.message.process!.exe_path,
+                            include_descendants: true,
+                          })
+                        }
+                      >
+                        {t('filterProcessTree')}
+                      </Button>
+                    </div>
+                  )}
                 <h3>{t('message')}</h3>
                 <pre>
                   {selected.message.text ?? JSON.stringify(selected.message)}

@@ -128,7 +128,7 @@ Export produces one JSON object per line, containing the host reception UTC time
 
 ## Browser Log Workbench
 
-The workbench provides history browsing, live following, full-text search, and record details. Filter history by component, message level, program path or PID, and reception-time range, then export matching records as JSONL. Record details show complete text, program information, and the original record.
+The workbench provides history browsing, live following, full-text search, and record details. Filter history by component, message level, program path or PID, process instance (optionally with descendants), and reception-time range, then export matching records as JSONL. Record details show complete text, program information, and the original record.
 
 Collection and the browser workbench share one service lifecycle and database. Enabling live following appends new records to the list; loading earlier records lets you browse backward. Page filters explore saved records, while debug channel settings in the Windows control panel manage collection and forwarding. The browser language selector offers System, English, and Simplified Chinese, applies changes immediately, and remembers the preference.
 
