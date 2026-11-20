@@ -1,9 +1,11 @@
-//! Recover the journal before starting its single service owner.
+//! Open the journal and recover committed corruption.
 
+use crate::history::RecoveryOpen;
 use crate::journal::{has_journal_files, is_committed_corruption, Journal, RetentionPolicy};
 use std::{fs, io, path::Path};
 use venera_debug_protocol::v1::{Gap, HistoryEvent};
 
+#[cfg(test)]
 pub(crate) fn open(
     root: &Path,
     initial_id: String,
@@ -11,6 +13,16 @@ pub(crate) fn open(
     filetime: u64,
     boot_id: impl FnOnce() -> io::Result<String>,
 ) -> io::Result<Journal> {
+    open_with_recovery(root, initial_id, policy, filetime, boot_id).map(|opened| opened.journal)
+}
+
+pub(crate) fn open_with_recovery(
+    root: &Path,
+    initial_id: String,
+    policy: RetentionPolicy,
+    filetime: u64,
+    boot_id: impl FnOnce() -> io::Result<String>,
+) -> io::Result<RecoveryOpen> {
     let name = root.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let mut sibling = name.to_os_string();
     sibling.push(".quarantine");
@@ -49,7 +61,9 @@ pub(crate) fn open(
     // Opening a fresh root publishes an empty manifest before the ordinary append.
     // The sibling survives that window; the marker commit advances high water to one.
     let range = journal.range()?;
-    if range.high_water.0 == 0 && (moved || quarantined && has_journal_files(&quarantine)?) {
+    let interruption_recorded =
+        range.high_water.0 == 0 && (moved || quarantined && has_journal_files(&quarantine)?);
+    if interruption_recorded {
         journal.append(
             &boot_id()?,
             filetime.saturating_sub(116_444_736_000_000_000) / 10_000,
@@ -68,7 +82,10 @@ pub(crate) fn open(
     if moved || quarantined {
         sync_parent(root)?;
     }
-    Ok(journal)
+    Ok(RecoveryOpen {
+        journal,
+        interruption_recorded,
+    })
 }
 
 fn occupied(path: &Path) -> io::Error {
@@ -322,6 +339,109 @@ mod tests {
         fs::write(fixture.root().join(SEGMENT), b"partial marker").unwrap();
         let id = assert_marker(fixture.open().unwrap());
         assert_eq!(assert_marker(fixture.open().unwrap()), id);
+    }
+
+    #[test]
+    fn owner_recovers_startup_and_later_storage_episodes_with_one_marker_each() {
+        use crate::{history::History, journal::JournalInput};
+        use std::{
+            sync::Arc,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let fixture = Fixture::new();
+        let root = fixture.root();
+        let quarantine = fixture.quarantine();
+        fs::remove_file(root.join(SEGMENT)).unwrap();
+        fs::write(&quarantine, b"temporary obstruction").unwrap();
+
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (history, worker) =
+            History::start_recovering(stop.clone(), "42".into(), "service-stream".into(), {
+                let root = root.clone();
+                move || {
+                    open_with_recovery(
+                        &root,
+                        "service-start".into(),
+                        RetentionPolicy::default(),
+                        NOW,
+                        || Ok("42".into()),
+                    )
+                }
+            })
+            .unwrap();
+        let read = || {
+            history.read(HistoryRead {
+                after: None,
+                through: None,
+                limit: 10,
+            })
+        };
+        let await_page = || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match read() {
+                    Ok(page) => break page,
+                    Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
+                }
+                assert!(Instant::now() < deadline, "history recovery deadline");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        assert_eq!(read().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        fs::remove_file(&quarantine).unwrap();
+        let first = await_page();
+        assert_eq!(first.range.high_water.0, 1);
+        let replacement_id = first.range.journal_id;
+
+        let scratch = root.join("metadata.pending");
+        fs::create_dir(&scratch).unwrap();
+        assert!(history
+            .append_durable(JournalInput {
+                boot_id: "42".into(),
+                recorded_at_ms: 124,
+                startup: true,
+                event: HistoryEvent::Gap {
+                    gap: Gap {
+                        stream_id: "service-stream".into(),
+                        reason: "unpublished capture".into(),
+                        count: None,
+                        first_seq: None,
+                        last_seq: None,
+                    },
+                },
+            })
+            .is_err());
+        assert_eq!(read().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        fs::remove_dir(scratch).unwrap();
+
+        let recovered = await_page();
+        assert_eq!(recovered.range.journal_id, replacement_id);
+        assert_eq!(recovered.range.high_water.0, 2);
+        let markers: Vec<_> = recovered
+            .records
+            .iter()
+            .map(|record| {
+                let HistoryEvent::Gap { gap } = &record.event else {
+                    panic!("expected history gap")
+                };
+                (
+                    record.cursor.position.0,
+                    gap.stream_id.as_str(),
+                    gap.reason.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            markers,
+            [
+                (1, replacement_id.as_str(), "history_interrupted"),
+                (2, "service-stream", "history_interrupted"),
+            ]
+        );
+        crate::history::finish(Vec::new(), &stop, worker).unwrap();
     }
 
     #[test]

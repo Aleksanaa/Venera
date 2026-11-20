@@ -1,4 +1,5 @@
 use super::*;
+use crate::history::{History, RecoveryOpen};
 use std::sync::atomic::AtomicPtr;
 use windows_sys::Win32::{
     Storage::FileSystem::DELETE,
@@ -23,6 +24,7 @@ pub fn prepare_history() -> io::Result<()> {
         filetime,
         clock::boot_id,
     )?
+    .journal
     .close()
 }
 
@@ -30,8 +32,8 @@ fn open_history(
     initial_id: String,
     filetime: u64,
     boot_id: impl FnOnce() -> io::Result<String>,
-) -> io::Result<crate::journal::Journal> {
-    crate::journal_recovery::open(
+) -> io::Result<RecoveryOpen> {
+    crate::journal_recovery::open_with_recovery(
         &history_root()?,
         initial_id,
         crate::journal::RetentionPolicy {
@@ -89,11 +91,14 @@ unsafe extern "system" fn main(_: u32, _: *mut *mut u16) {
     let history_stop = Arc::new(AtomicBool::new(false));
     let history = (|| -> io::Result<_> {
         let boot_id = clock::boot_id()?;
-        let journal = open_history(initial.stream_id.clone(), clock::filetime(), || {
-            Ok(boot_id.clone())
-        })?;
-        let (history, worker) = crate::history::History::start(journal, history_stop.clone())?;
-        initial.boot_id = boot_id;
+        let stream_id = initial.stream_id.clone();
+        initial.boot_id = boot_id.clone();
+        let (history, worker) = History::start_recovering(
+            history_stop.clone(),
+            boot_id.clone(),
+            stream_id.clone(),
+            move || open_history(stream_id.clone(), clock::filetime(), || Ok(boot_id.clone())),
+        )?;
         initial.history = Some(history);
         Ok(worker)
     })();
