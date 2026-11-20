@@ -17,15 +17,30 @@ fn history_root() -> io::Result<std::path::PathBuf> {
 }
 
 pub fn prepare_history() -> io::Result<()> {
-    crate::journal::Journal::open(
-        history_root()?,
-        format!("{}-{}", clock::filetime(), unsafe { GetCurrentProcessId() }),
+    let filetime = clock::filetime();
+    open_history(
+        format!("{filetime}-{}", std::process::id()),
+        filetime,
+        clock::boot_id,
+    )?
+    .close()
+}
+
+fn open_history(
+    initial_id: String,
+    filetime: u64,
+    boot_id: impl FnOnce() -> io::Result<String>,
+) -> io::Result<crate::journal::Journal> {
+    crate::journal_recovery::open(
+        &history_root()?,
+        initial_id,
         crate::journal::RetentionPolicy {
             max_bytes: crate::capture_storage::JOURNAL_BYTES,
             ..Default::default()
         },
-    )?
-    .close()
+        filetime,
+        boot_id,
+    )
 }
 static STATUS: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
 unsafe fn report(current: u32, code: u32) {
@@ -74,15 +89,9 @@ unsafe extern "system" fn main(_: u32, _: *mut *mut u16) {
     let history_stop = Arc::new(AtomicBool::new(false));
     let history = (|| -> io::Result<_> {
         let boot_id = clock::boot_id()?;
-        let root = history_root()?;
-        let journal = crate::journal::Journal::open(
-            root,
-            initial.stream_id.clone(),
-            crate::journal::RetentionPolicy {
-                max_bytes: crate::capture_storage::JOURNAL_BYTES,
-                ..Default::default()
-            },
-        )?;
+        let journal = open_history(initial.stream_id.clone(), clock::filetime(), || {
+            Ok(boot_id.clone())
+        })?;
         let (history, worker) = crate::history::History::start(journal, history_stop.clone())?;
         initial.boot_id = boot_id;
         initial.history = Some(history);

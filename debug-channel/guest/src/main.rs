@@ -9,6 +9,8 @@ mod connection;
 mod history;
 mod journal;
 #[cfg(any(windows, test))]
+mod journal_recovery;
+#[cfg(any(windows, test))]
 mod capture_storage;
 mod kernel_events;
 #[cfg(any(windows, test))]

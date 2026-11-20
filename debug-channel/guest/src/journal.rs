@@ -266,6 +266,101 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+#[derive(Debug)]
+struct CommittedCorruption(io::Error);
+
+impl std::fmt::Display for CommittedCorruption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for CommittedCorruption {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+pub(crate) fn is_committed_corruption(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|e| e.is::<CommittedCorruption>())
+}
+
+fn corruption_error(error: io::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, CommittedCorruption(error))
+}
+
+fn corruption(message: &str) -> io::Error {
+    corruption_error(invalid(message))
+}
+
+fn committed_json_error(error: serde_json::Error) -> io::Error {
+    if error.is_io() {
+        return error.into();
+    }
+    corruption_error(error.into())
+}
+
+fn missing_extent(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::NotFound {
+        return corruption_error(error);
+    }
+    error
+}
+
+fn segment_position(name: &str) -> Option<u64> {
+    let stem = name
+        .strip_suffix(".jsonl")
+        .or_else(|| name.strip_suffix(".compact"))?;
+    let position: u64 = stem.parse().ok()?;
+    (position != 0 && stem == format!("{position:020}")).then_some(position)
+}
+
+fn is_sidecar_name(name: &str) -> bool {
+    fn decimal(s: &str) -> bool {
+        s.parse::<u64>().is_ok_and(|n| n.to_string() == s)
+    }
+    if let Some(stem) = name
+        .strip_prefix("process-")
+        .and_then(|s| s.strip_suffix(".proc"))
+    {
+        let mut parts = stem.split('-');
+        return parts.next().is_some_and(decimal)
+            && parts.next().is_some_and(decimal)
+            && parts.next().is_some_and(decimal)
+            && matches!(parts.next(), Some("0" | "1"))
+            && parts.next().is_none();
+    }
+    let graphics = name
+        .strip_prefix("graphics-")
+        .and_then(|s| s.strip_suffix(".frag"));
+    matches!(graphics.and_then(|s| s.rsplit_once('-')), Some((boot, "0" | "1")) if decimal(boot))
+}
+
+pub(crate) fn has_journal_files(root: &Path) -> io::Result<bool> {
+    for entry in fs::read_dir(root)? {
+        let name = entry?.file_name();
+        if name == "metadata.json"
+            || name
+                .to_str()
+                .is_some_and(|s| segment_position(s).is_some() || is_sidecar_name(s))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn optional_metadata_file(path: &Path) -> io::Result<Option<File>> {
+    match fs::symlink_metadata(path) {
+        Ok(info) if info.is_file() => File::open(path).map(Some),
+        Ok(_) => Err(invalid("journal metadata is not a regular file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn request_error(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
@@ -431,24 +526,33 @@ impl Journal {
         }
         let root = root.to_path_buf();
         let metadata_path = root.join("metadata.json");
-        let existing = metadata_path.exists();
-        let metadata = if existing {
-            let file = File::open(&metadata_path)?;
-            if file.metadata()?.len() > MAX_ENTRY_BYTES {
-                return Err(invalid("journal metadata exceeds capacity"));
+        let published = optional_metadata_file(&metadata_path)?;
+        let existing = published.is_some();
+        let (metadata, metadata_size) = if let Some(file) = published {
+            let info = file.metadata()?;
+            if !info.is_file() {
+                return Err(invalid("journal metadata is not a regular file"));
             }
-            serde_json::from_reader(file)?
+            if info.len() > MAX_ENTRY_BYTES {
+                return Err(corruption("journal metadata exceeds capacity"));
+            }
+            let metadata =
+                serde_json::from_reader(BufReader::new(&file)).map_err(committed_json_error)?;
+            (metadata, space::charge(unit, &file)?)
         } else {
-            Metadata {
-                segments: None,
-                journal_id: initial_journal_id.into(),
-                high_water: 0,
-                recent_boots: Vec::new(),
-                imports: Vec::new(),
-                graphics_fragments: BTreeMap::new(),
-                processes: BTreeMap::new(),
-                process_segments: BTreeMap::new(),
-            }
+            (
+                Metadata {
+                    segments: None,
+                    journal_id: initial_journal_id.into(),
+                    high_water: 0,
+                    recent_boots: Vec::new(),
+                    imports: Vec::new(),
+                    graphics_fragments: BTreeMap::new(),
+                    processes: BTreeMap::new(),
+                    process_segments: BTreeMap::new(),
+                },
+                0,
+            )
         };
         let mut journal = Self {
             root,
@@ -468,20 +572,20 @@ impl Journal {
             published_bytes: 0,
             graphics_prepare: 0,
             unit,
-            metadata_size: if existing {
-                space::charge(unit, &File::open(&metadata_path)?)?
-            } else {
-                0
-            },
+            metadata_size,
             boots_dirty: true,
             identities: BTreeMap::new(),
             revisions: BTreeMap::new(),
         };
         if journal.metadata.journal_id.is_empty() || journal.metadata.high_water == u64::MAX {
-            return Err(invalid("invalid journal metadata"));
+            return Err(if existing {
+                corruption("invalid journal metadata")
+            } else {
+                request_error("invalid initial journal ID")
+            });
         }
         if journal.metadata.imports.len() > MAX_IMPORTS {
-            return Err(invalid("journal import receipt capacity exceeded"));
+            return Err(corruption("journal import receipt capacity exceeded"));
         }
         let mut source_ids = BTreeSet::new();
         for receipt in &journal.metadata.imports {
@@ -489,23 +593,29 @@ impl Journal {
                 || receipt.source.id.len() > MAX_IMPORT_SOURCE_ID_BYTES
                 || !source_ids.insert(&receipt.source.id)
             {
-                return Err(invalid("invalid journal import receipt"));
+                return Err(corruption("invalid journal import receipt"));
             }
         }
+        if !existing && has_journal_files(&journal.root)? {
+            return Err(corruption("journal segments require metadata"));
+        }
         let mut segments = journal.segment_files()?;
+        let mut discarded = Vec::new();
+        let mut truncated = Vec::new();
         if let Some(active) = &journal.metadata.segments {
             // Only published extents participate in recovery. A prepared tail can
             // share its committed prefix with the preceding generation.
             for (&key, &(len, alt)) in active {
                 let path = journal.data_path(key, alt);
-                let actual = fs::metadata(&path)?.len();
-                if len == 0 || actual < len {
-                    return Err(invalid("committed segment is incomplete"));
+                if key == 0 || key > journal.metadata.high_water || len == 0 {
+                    return Err(corruption("invalid committed segment manifest entry"));
                 }
-                if actual > len {
-                    let file = OpenOptions::new().write(true).open(&path)?;
-                    file.set_len(len)?;
-                    file.sync_all()?;
+                let info = fs::metadata(&path).map_err(missing_extent)?;
+                if !info.is_file() || info.len() < len {
+                    return Err(corruption("committed segment is incomplete"));
+                }
+                if info.len() > len {
+                    truncated.push((key, path, len));
                 }
             }
             for (key, path) in &segments {
@@ -513,7 +623,7 @@ impl Journal {
                     .get(key)
                     .is_none_or(|&(_, alt)| journal.data_path(*key, alt) != *path)
                 {
-                    fs::remove_file(path)?;
+                    discarded.push(path.clone());
                 }
             }
             segments = active
@@ -521,23 +631,26 @@ impl Journal {
                 .map(|(&key, &(_, alt))| (key, journal.data_path(key, alt)))
                 .collect();
         }
-        if !existing && !segments.is_empty() {
-            return Err(invalid("journal segments require metadata"));
-        }
-        // Recovery starts with committed metadata and reconstructs complete entries.
-        match fs::remove_file(journal.root.join("metadata.pending")) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error),
-        }
-        journal.recover_processes()?;
-        journal.recover_graphics()?;
+        let process_extents = journal.active_process_extents()?;
+        journal.validate_graphics_extents()?;
         let committed = journal.metadata.high_water;
         let original_metadata = journal.metadata.clone();
         let final_segment = segments.last().map(|(position, _)| *position);
         let mut previous_position = 0;
         for (key, path) in segments {
-            let mut reader = BufReader::new(File::open(&path)?);
+            let extent = journal
+                .metadata
+                .segments
+                .as_ref()
+                .map(|active| active[&key].0);
+            let file = File::open(&path).map_err(|e| {
+                if extent.is_some() {
+                    missing_extent(e)
+                } else {
+                    e
+                }
+            })?;
+            let mut reader = BufReader::new(file.take(extent.unwrap_or(u64::MAX)));
             let mut segment = Segment {
                 alternate: path.extension().is_some_and(|ext| ext == "compact"),
                 charge: 0,
@@ -547,6 +660,15 @@ impl Journal {
                 bytes: 0,
             };
             loop {
+                let published =
+                    extent.is_some() || key <= committed && previous_position < committed;
+                let bad_record = |error| {
+                    if published {
+                        corruption_error(error)
+                    } else {
+                        error
+                    }
+                };
                 let mut bytes = Vec::new();
                 let count = reader
                     .by_ref()
@@ -556,37 +678,44 @@ impl Journal {
                     break;
                 }
                 if count > MAX_STORED_LINE_BYTES {
-                    return Err(invalid("journal entry exceeds stored line capacity"));
+                    return Err(bad_record(invalid(
+                        "journal entry exceeds stored line capacity",
+                    )));
                 }
                 if !bytes.ends_with(b"\n") {
-                    if journal.metadata.segments.is_some() || Some(key) != final_segment {
-                        return Err(invalid("interrupted entry precedes the final segment"));
+                    if extent.is_some() || Some(key) != final_segment {
+                        return Err(bad_record(invalid("incomplete journal entry")));
                     }
-                    let file = OpenOptions::new().write(true).open(&path)?;
-                    file.set_len(segment.bytes)?;
-                    file.sync_all()?;
+                    if segment.bytes > 0 {
+                        truncated.push((key, path.clone(), segment.bytes));
+                    }
                     break;
                 }
-                let stored: StoredRecord = serde_json::from_slice(&bytes)?;
+                let stored: StoredRecord =
+                    serde_json::from_slice(&bytes).map_err(|error| bad_record(error.into()))?;
                 let record = stored.record;
                 let position = record.cursor.position.0;
-                journal.decode_entry(position, &bytes)?;
+                if record.cursor.journal_id != journal.metadata.journal_id {
+                    return Err(bad_record(invalid(
+                        "journal entry identity differs from its segment",
+                    )));
+                }
                 if let Some(revision) = &stored.revision {
-                    revision.validate(&record)?;
+                    revision.validate(&record).map_err(bad_record)?;
                 }
                 if position < key || position <= previous_position || position == u64::MAX {
-                    return Err(invalid("recovered entries are out of sequence"));
+                    return Err(bad_record(invalid("recovered entries are out of sequence")));
                 }
                 if segment.entries.is_empty() {
                     segment.boot = record.boot_id.clone();
                     segment.startup = record.startup;
                 } else if segment.boot != record.boot_id || segment.startup != record.startup {
-                    return Err(invalid("segment retention group differs"));
+                    return Err(bad_record(invalid("segment retention group differs")));
                 }
                 if segment.entries.len() >= SEGMENT_RECORDS
                     || (segment.bytes > 0 && segment.bytes + count as u64 > SEGMENT_BYTES)
                 {
-                    return Err(invalid("segment exceeds capacity"));
+                    return Err(bad_record(invalid("segment exceeds capacity")));
                 }
                 segment.entries.push(Entry {
                     position,
@@ -600,10 +729,8 @@ impl Journal {
                 segment.bytes += count as u64;
                 previous_position = position;
                 if position > journal.metadata.high_water {
-                    if journal.metadata.segments.is_some()
-                        || position != journal.metadata.high_water + 1
-                    {
-                        return Err(invalid("recovered entries are out of sequence"));
+                    if extent.is_some() || position != journal.metadata.high_water + 1 {
+                        return Err(bad_record(invalid("recovered entries are out of sequence")));
                     }
                     journal.metadata.high_water = position;
                     journal.observe_boot(&record.boot_id);
@@ -612,7 +739,9 @@ impl Journal {
                     if provenance.source.id.is_empty()
                         || provenance.source.id.len() > MAX_IMPORT_SOURCE_ID_BYTES
                     {
-                        return Err(invalid("invalid recovered capture source identity"));
+                        return Err(bad_record(invalid(
+                            "invalid recovered capture source identity",
+                        )));
                     }
                     if !provenance.complete
                         && (provenance.ordinal == 0
@@ -624,9 +753,9 @@ impl Journal {
                                 .map(|time| time / 10_000)
                                 != Some(record.recorded_at_ms.0))
                     {
-                        return Err(invalid(
+                        return Err(bad_record(invalid(
                             "recovered capture provenance differs from its record",
-                        ));
+                        )));
                     }
                     if let Some(receipt) = journal
                         .metadata
@@ -641,25 +770,41 @@ impl Journal {
                     }
                 }
             }
+            if extent.is_some_and(|len| segment.bytes != len) {
+                return Err(corruption("committed segment is incomplete"));
+            }
             if segment.entries.is_empty() {
                 if key <= committed {
-                    return Err(invalid("durable journal entry is incomplete"));
+                    return Err(corruption("durable journal entry is incomplete"));
                 }
-                fs::remove_file(path)?;
+                discarded.push(path);
             } else {
                 if segment.entries.last().unwrap().position > committed {
                     OpenOptions::new().write(true).open(&path)?.sync_all()?;
                 }
-                segment.charge = space::charge(unit, reader.get_ref())?;
+                segment.charge = space::charge(unit, reader.get_ref().get_ref())?;
                 journal.insert_segment(key, segment);
             }
         }
-        // Reclaim a legacy compaction scratch file.
-        match fs::remove_file(journal.root.join("segment.pending")) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error),
+        // Reclaim unpublished work after validating the committed generation.
+        for (key, path, len) in truncated {
+            let file = OpenOptions::new().write(true).open(path)?;
+            file.set_len(len)?;
+            file.sync_all()?;
+            journal.segments.get_mut(&key).unwrap().charge = space::charge(unit, &file)?;
         }
+        for path in discarded {
+            fs::remove_file(path)?;
+        }
+        for name in ["metadata.pending", "segment.pending"] {
+            match fs::remove_file(journal.root.join(name)) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+        }
+        journal.recover_processes(&process_extents)?;
+        journal.recover_graphics()?;
         journal.disk_bytes =
             journal.metadata_size + journal.segments.values().map(|s| s.charge).sum::<u64>();
         // Retain the original directory-wide accounting for other files in the journal root.
@@ -754,17 +899,10 @@ impl Journal {
             let entry = entry?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if let Some(stem) = name
-                .strip_suffix(".jsonl")
-                .or_else(|| name.strip_suffix(".compact"))
-            {
-                let position = stem
-                    .parse::<u64>()
-                    .map_err(|_| invalid("invalid segment name"))?;
-                if position == 0 || stem != format!("{position:020}") {
-                    return Err(invalid("invalid segment position"));
-                }
+            if let Some(position) = segment_position(&name) {
                 segments.push((position, entry.path()));
+            } else if name.ends_with(".jsonl") || name.ends_with(".compact") {
+                return Err(invalid("invalid segment name"));
             }
         }
         segments.sort_unstable_by_key(|(position, _)| *position);
@@ -1093,34 +1231,58 @@ impl Journal {
         ))
     }
 
-    fn recover_processes(&mut self) -> io::Result<()> {
+    fn active_process_extents(&self) -> io::Result<BTreeSet<PathBuf>> {
         let mut active = BTreeSet::new();
         for (boot, buckets) in &self.metadata.process_segments {
             let boot_time: u64 = boot
                 .parse()
-                .map_err(|_| invalid("invalid process segment boot"))?;
+                .map_err(|_| corruption("invalid process segment boot"))?;
             if boot_time.to_string() != *boot || self.metadata.processes.contains_key(boot) {
-                return Err(invalid("ambiguous process checkpoint"));
+                return Err(corruption("ambiguous process checkpoint"));
             }
             if !buckets.contains_key(&0) {
-                return Err(invalid("missing process checkpoint progress"));
+                return Err(corruption("missing process checkpoint progress"));
             }
             for (&bucket, parts) in buckets {
                 if parts.is_empty() {
-                    return Err(invalid("empty process bucket"));
+                    return Err(corruption("empty process bucket"));
                 }
                 for (part, &(length, alternate)) in parts.iter().enumerate() {
                     let path = self.process_path(boot, bucket, part, alternate);
+                    let info = fs::metadata(&path).map_err(missing_extent)?;
                     if length == 0
                         || length > MAX_ENTRY_BYTES
-                        || fs::metadata(&path)?.len() != length
+                        || !info.is_file()
+                        || info.len() != length
                     {
-                        return Err(invalid("committed process extent differs from file"));
+                        return Err(corruption("committed process extent differs from file"));
                     }
                     active.insert(path);
                 }
             }
         }
+        Ok(active)
+    }
+
+    fn validate_graphics_extents(&self) -> io::Result<()> {
+        for (&boot, &(length, alternate)) in &self.metadata.graphics_fragments {
+            let path = self
+                .root
+                .join(format!("graphics-{boot}-{}.frag", u8::from(alternate)));
+            let info = fs::metadata(path).map_err(missing_extent)?;
+            if boot == 0
+                || length == 0
+                || length > crate::engine_events::MAX_GRAPHICS_BYTES as u64
+                || !info.is_file()
+                || info.len() != length
+            {
+                return Err(corruption("invalid committed graphics fragment extent"));
+            }
+        }
+        Ok(())
+    }
+
+    fn recover_processes(&self, active: &BTreeSet<PathBuf>) -> io::Result<()> {
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             let path = entry.path();
