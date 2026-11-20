@@ -2,7 +2,9 @@
 
 use crate::history::RecoveryOpen;
 use crate::journal::{has_journal_files, is_committed_corruption, Journal, RetentionPolicy};
-use std::{fs, io, path::Path};
+#[cfg(any(test, unix))]
+use std::fs;
+use std::{io, path::Path};
 use venera_debug_protocol::v1::{Gap, HistoryEvent};
 
 #[cfg(test)]
@@ -16,44 +18,86 @@ pub(crate) fn open(
     open_with_recovery(root, initial_id, policy, filetime, boot_id).map(|opened| opened.journal)
 }
 
-pub(crate) fn open_with_recovery(
+#[cfg(test)]
+fn open_with_recovery(
     root: &Path,
     initial_id: String,
     policy: RetentionPolicy,
     filetime: u64,
     boot_id: impl FnOnce() -> io::Result<String>,
 ) -> io::Result<RecoveryOpen> {
+    open_with_directories(
+        root,
+        initial_id,
+        policy,
+        filetime,
+        boot_id,
+        |path, create| {
+            if create {
+                fs::create_dir_all(path)?;
+                Ok(Some(()))
+            } else {
+                Ok(directory_exists(path)?.then_some(()))
+            }
+        },
+    )
+}
+
+/// The directory provider returns a guard for each verified leaf; creation also supplies a guard.
+pub(crate) fn open_with_directories<G>(
+    root: &Path,
+    initial_id: String,
+    policy: RetentionPolicy,
+    filetime: u64,
+    boot_id: impl FnOnce() -> io::Result<String>,
+    directory: impl Fn(&Path, bool) -> io::Result<Option<G>>,
+) -> io::Result<RecoveryOpen> {
     let name = root.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let mut sibling = name.to_os_string();
     sibling.push(".quarantine");
     let quarantine = root.with_file_name(sibling);
-    let present = directory_exists(root)?;
-    let quarantined = directory_exists(&quarantine)?;
-    if !present && quarantined && !has_journal_files(&quarantine)? {
+    let live = directory(root, false)?;
+    let preserved = directory(&quarantine, false)?;
+    if live.is_none() && preserved.is_some() && !has_journal_files(&quarantine)? {
         return Err(occupied(&quarantine));
     }
+    let provision = || {
+        directory(root, true)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("Journal directory is missing: {}", root.display()),
+            )
+        })
+    };
+    let live = match live {
+        Some(live) => live,
+        None => provision()?,
+    };
 
     let replacement_id = || format!("recovered-{filetime:016x}-{:08x}", std::process::id());
-    let id = if quarantined {
+    let id = if preserved.is_some() {
         replacement_id()
     } else {
         initial_id
     };
-    let (mut journal, moved) = match Journal::open(root, id, policy.clone()) {
-        Ok(journal) => (journal, false),
+    let (mut journal, moved, _live) = match Journal::open(root, id, policy.clone()) {
+        Ok(journal) => (journal, false, live),
         Err(error) if is_committed_corruption(&error) => {
-            if quarantined {
+            if preserved.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     format!("{}; {error}", occupied(&quarantine)),
                 ));
             }
-            if !directory_exists(root)? {
-                return Err(io::ErrorKind::NotFound.into());
-            }
+            drop(live);
             rename_to_quarantine(root, &quarantine)?;
             sync_parent(root)?;
-            (Journal::open(root, replacement_id(), policy)?, true)
+            let replacement = provision()?;
+            (
+                Journal::open(root, replacement_id(), policy)?,
+                true,
+                replacement,
+            )
         }
         Err(error) => return Err(error),
     };
@@ -61,8 +105,8 @@ pub(crate) fn open_with_recovery(
     // Opening a fresh root publishes an empty manifest before the ordinary append.
     // The sibling survives that window; the marker commit advances high water to one.
     let range = journal.range()?;
-    let interruption_recorded =
-        range.high_water.0 == 0 && (moved || quarantined && has_journal_files(&quarantine)?);
+    let interruption_recorded = range.high_water.0 == 0
+        && (moved || preserved.is_some() && has_journal_files(&quarantine)?);
     if interruption_recorded {
         journal.append(
             &boot_id()?,
@@ -79,7 +123,7 @@ pub(crate) fn open_with_recovery(
             },
         )?;
     }
-    if moved || quarantined {
+    if moved || preserved.is_some() {
         sync_parent(root)?;
     }
     Ok(RecoveryOpen {
@@ -95,6 +139,7 @@ fn occupied(path: &Path) -> io::Error {
     )
 }
 
+#[cfg(test)]
 fn directory_exists(path: &Path) -> io::Result<bool> {
     let info = match fs::symlink_metadata(path) {
         Ok(info) => info,
@@ -137,10 +182,21 @@ fn sync_parent(_root: &Path) -> io::Result<()> {
 fn rename_to_quarantine(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
-    let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
-    let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-        return Err(io::Error::last_os_error());
+    let source: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+    let destination: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+    if unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        let error = io::Error::last_os_error();
+        return Err(io::Error::new(
+            error.kind(),
+            format!("Moving journal to {} failed: {error}", to.display()),
+        ));
     }
     Ok(())
 }
@@ -243,6 +299,42 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn replacement_directory_error_preserves_quarantined_history() {
+        let fixture = Fixture::new();
+        let root = fixture.root();
+        let metadata = fs::read(root.join("metadata.json")).unwrap();
+        fs::remove_file(root.join(SEGMENT)).unwrap();
+
+        let result = open_with_directories(
+            &root,
+            "service-start".into(),
+            RetentionPolicy::default(),
+            NOW,
+            || Ok("42".into()),
+            |path, create| {
+                if create {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "diagnostic directory unavailable",
+                    ))
+                } else {
+                    Ok(directory_exists(path)?.then_some(()))
+                }
+            },
+        );
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "diagnostic directory unavailable"
+        );
+        assert_eq!(
+            fs::read(fixture.quarantine().join("metadata.json")).unwrap(),
+            metadata
+        );
+        assert!(!root.exists());
+        assert_marker(fixture.open().unwrap());
     }
 
     fn assert_marker(journal: Journal) -> String {

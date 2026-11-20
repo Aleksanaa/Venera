@@ -15,11 +15,7 @@ const PRIMARY: &str = "VeneraKernelLog";
 const LEGACY_KEY: &str = "SYSTEM\\CurrentControlSet\\Control\\WMI\\GlobalLogger";
 
 fn root() -> io::Result<PathBuf> {
-    let root = PathBuf::from(std::env::var_os("ProgramData").ok_or(io::ErrorKind::NotFound)?)
-        .join("Venera")
-        .join("DebugCapture");
-    fs::create_dir_all(&root)?;
-    Ok(root)
+    super::program_data::capture_root()
 }
 
 fn owns_legacy() -> io::Result<bool> {

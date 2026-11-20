@@ -4,6 +4,7 @@ mod dbwin;
 mod etw;
 mod ipc;
 mod process;
+mod program_data;
 mod service;
 mod sessions;
 mod system_info;

@@ -8,15 +8,6 @@ use windows_sys::Win32::{
 
 pub const NAME: &str = "VeneraDebugGuest";
 
-fn history_root() -> io::Result<std::path::PathBuf> {
-    Ok(std::path::PathBuf::from(
-        std::env::var_os("ProgramData")
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ProgramData is unavailable"))?,
-    )
-    .join("Venera")
-    .join("DebugHistory"))
-}
-
 pub fn prepare_history() -> io::Result<()> {
     let filetime = clock::filetime();
     open_history(
@@ -33,8 +24,9 @@ fn open_history(
     filetime: u64,
     boot_id: impl FnOnce() -> io::Result<String>,
 ) -> io::Result<RecoveryOpen> {
-    crate::journal_recovery::open_with_recovery(
-        &history_root()?,
+    let tree = program_data::Tree::open()?;
+    crate::journal_recovery::open_with_directories(
+        &tree.history_path(),
         initial_id,
         crate::journal::RetentionPolicy {
             max_bytes: crate::capture_storage::JOURNAL_BYTES,
@@ -42,6 +34,7 @@ fn open_history(
         },
         filetime,
         boot_id,
+        |path, create| tree.diagnostic(path, create),
     )
 }
 static STATUS: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
