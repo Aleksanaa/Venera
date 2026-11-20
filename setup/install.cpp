@@ -22,6 +22,7 @@
 #include <winsock2.h>
 #include <ws2spi.h>
 #include "setup.h"
+#include "program-data.h"
 #include "uninstaller-copy.h"
 #include "viosock-state.h"
 
@@ -71,9 +72,6 @@ void configure_capture(bool enabled)
     const auto directory = known_folder(FOLDERID_ProgramData) + L"\\Venera\\DebugCapture";
     DWORD code;
     if (enabled) {
-        std::error_code error;
-        fs::create_directories(directory, error);
-        if (error) fail(L"Creating the kernel capture directory failed", error.value());
         code = capture::configure(capture::primary, directory, false);
         if (!code) code = capture::configure(capture::legacy, directory, true);
     } else {
@@ -1156,6 +1154,8 @@ bool install(const SystemState& state, const std::wstring& version, const Progre
         }
         if (collector.empty() || !fs::is_regular_file(collector))
             fail(L"Repair Graphics to restore the debug collector files", ERROR_FILE_NOT_FOUND);
+        const auto data_folder = known_folder(FOLDERID_ProgramData);
+        const program_data::Diagnostics diagnostics(data_folder);
         DWORD prepared = run(collector, L"prepare-history");
         if (prepared) fail(L"Preparing captured history failed", prepared);
         configure_capture(true);
