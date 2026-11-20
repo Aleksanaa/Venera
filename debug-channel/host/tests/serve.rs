@@ -125,7 +125,7 @@ fn http(addr: std::net::SocketAddr, path: &str) -> Value {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    write!(stream, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").unwrap();
+    write!(stream, "GET {path} HTTP/1.0\r\nHost: {addr}\r\n\r\n").unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     let (headers, body) = response.split_once("\r\n\r\n").unwrap();
@@ -230,7 +230,7 @@ fn combined_service_captures_controls_reconnects_and_restarts() {
             .unwrap();
         write!(
             stream,
-            "GET /api/system-info HTTP/1.0\r\nHost: localhost\r\n\r\n"
+            "GET /api/system-info HTTP/1.0\r\nHost: {addr}\r\n\r\n"
         )
         .unwrap();
         let mut body = String::new();

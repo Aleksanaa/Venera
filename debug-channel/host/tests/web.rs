@@ -4,7 +4,7 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::{
     io::{ErrorKind, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     process::{Child, Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
@@ -26,6 +26,10 @@ impl Server {
         Self::launch(populate, false)
     }
     fn launch(populate: bool, installed: bool) -> Self {
+        let loopback = Ipv4Addr::LOCALHOST.into();
+        Self::launch_on(populate, installed, loopback, loopback)
+    }
+    fn launch_on(populate: bool, installed: bool, bind: IpAddr, destination: IpAddr) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let assets = dir.path().join("share/venera/web");
         std::fs::create_dir_all(&assets).unwrap();
@@ -58,8 +62,9 @@ impl Server {
                 .unwrap();
             }
         }
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
+        let listener = TcpListener::bind((bind, 0)).unwrap();
+        let listen = listener.local_addr().unwrap();
+        let addr = SocketAddr::new(destination, listen.port());
         drop(listener);
         let binary = env!("CARGO_BIN_EXE_venera-debug-host");
         let mut command = if installed {
@@ -78,7 +83,7 @@ impl Server {
         command
             .arg("--database")
             .arg(dir.path().join("history.db"))
-            .args(["--listen", &addr.to_string()])
+            .args(["--listen", &listen.to_string()])
             .args(["--max-bytes", "1048576", "--cid", "42"])
             .arg("--control")
             .arg(dir.path().join("control.sock"))
@@ -92,10 +97,7 @@ impl Server {
                 let mut stream = TcpStream::connect(addr)?;
                 stream.set_read_timeout(Some(Duration::from_millis(100)))?;
                 stream.set_write_timeout(Some(Duration::from_millis(100)))?;
-                write!(
-                    stream,
-                    "GET /api/health HTTP/1.0\r\nHost: localhost\r\n\r\n"
-                )?;
+                write!(stream, "GET /api/health HTTP/1.0\r\nHost: {addr}\r\n\r\n")?;
                 let mut response = String::new();
                 stream.read_to_string(&mut response)?;
                 Ok(response
@@ -128,6 +130,12 @@ impl Server {
         self.request_body(method, path, "")
     }
     fn request_body(&self, method: &str, path: &str, body: &str) -> (u16, String) {
+        self.send(method,path,&format!("Host: {}\r\n",self.addr),body)
+    }
+    fn request_with_headers(&self, method: &str, path: &str, headers: &str) -> (u16, String) {
+        self.send(method,path,headers,"")
+    }
+    fn send(&self,method:&str,path:&str,headers:&str,body:&str)->(u16,String){
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut stream = loop {
             match TcpStream::connect(self.addr) {
@@ -146,7 +154,7 @@ impl Server {
             .unwrap();
         write!(
             stream,
-            "{method} {path} HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()
+            "{method} {path} HTTP/1.0\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()
         )
         .unwrap();
         let mut response = String::new();
@@ -208,6 +216,72 @@ fn following_reconciles_gap_ids_in_the_requested_window() {
     assert_eq!(page["next_id"], "102");
     assert_eq!(follow(json!(vec!["101"; 5002])).0, 400);
     assert_eq!(follow(json!(["2.5"])).0, 400);
+}
+
+#[test]
+fn dashboard_routes_require_the_exact_listener_authority() {
+    let server = Server::start(false);
+    for (path, body) in [
+        ("/", "<h1>History</h1>"),
+        ("/api/health", r#"{"status":"ok"}"#),
+    ] {
+        for host in [
+            server.addr.to_string(),
+            format!("LOCALHOST:{}", server.addr.port()),
+        ] {
+            assert_eq!(
+                server.request_with_headers("GET", path, &format!("Host: {host}\r\n")),
+                (200, body.into())
+            );
+        }
+        for headers in [
+            format!("Host: dashboard.invalid:{}\r\n", server.addr.port()),
+            format!("Host: 127.0.0.2:{}\r\n", server.addr.port()),
+            "Host: 127.0.0.1:0\r\n".into(),
+            "Host: localhost:65536\r\n".into(),
+            "Host: localhost\r\n".into(),
+            String::new(),
+            format!("Host: {}\r\nHost: {}\r\n", server.addr, server.addr),
+        ] {
+            assert_eq!(
+                server.request_with_headers("GET", path, &headers),
+                (400, r#"{"error":"Invalid dashboard authority"}"#.into()),
+                "{path}: {headers:?}"
+            );
+        }
+    }
+    let absolute = format!("http://dashboard.invalid:{}/api/health", server.addr.port());
+    assert_eq!(
+        server.get(&absolute),
+        (400, r#"{"error":"Invalid dashboard authority"}"#.into())
+    );
+}
+
+#[test]
+fn wildcard_listener_uses_the_connections_local_destination() {
+    let server = Server::launch_on(
+        false,
+        false,
+        Ipv4Addr::UNSPECIFIED.into(),
+        Ipv4Addr::new(127, 0, 0, 2).into(),
+    );
+    assert_eq!(
+        server.get("/app.js"),
+        (200, "window.historyReady=true;".into())
+    );
+    let localhost = format!("Host: localhost:{}\r\n", server.addr.port());
+    assert_eq!(
+        server.request_with_headers("GET", "/api/health", &localhost),
+        (200, r#"{"status":"ok"}"#.into())
+    );
+    for host in ["127.0.0.1", "0.0.0.0", "dashboard.invalid"] {
+        let headers = format!("Host: {host}:{}\r\n", server.addr.port());
+        assert_eq!(
+            server.request_with_headers("GET", "/api/health", &headers),
+            (400, r#"{"error":"Invalid dashboard authority"}"#.into()),
+            "{host}"
+        );
+    }
 }
 
 #[test]

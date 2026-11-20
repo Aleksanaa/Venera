@@ -2,15 +2,25 @@ use crate::store::{ExportRange, Result, export_message};
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{Path, Query, State, rejection::QueryRejection},
-    http::{StatusCode, header},
+    extract::{
+        ConnectInfo, Path, Query, Request, State, connect_info::Connected,
+        rejection::QueryRejection,
+    },
+    http::{StatusCode, header, uri::Authority},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
+    serve::IncomingStream,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::PathBuf,
+    time::Duration,
+};
+use tokio::net::TcpListener;
 use tokio_stream::wrappers::ReceiverStream;
 use tower_http::services::{ServeDir, ServeFile};
 use venera_debug_protocol::{Filter, LogRecord, Target, matches_filter, v1::DecimalU64};
@@ -402,10 +412,83 @@ async fn control_query(
     .map_err(internal)?
 }
 
+#[derive(Clone, Copy)]
+struct LocalDestination {
+    addr: Option<SocketAddr>,
+}
+
+impl Connected<IncomingStream<'_, TcpListener>> for LocalDestination {
+    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
+        Self {
+            addr: stream.io().local_addr().ok(),
+        }
+    }
+}
+
+fn matches_listener(authority: &Authority, addr: SocketAddr) -> bool {
+    let host = authority.host();
+    let port = match authority.as_str().strip_prefix(host) {
+        Some("") => Some(80),
+        Some(suffix) => suffix
+            .strip_prefix(':')
+            .filter(|port| port.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|port| port.parse::<u16>().ok()),
+        None => None,
+    };
+    if port != Some(addr.port()) {
+        return false;
+    }
+    let ip = addr.ip().to_canonical();
+    if host.eq_ignore_ascii_case("localhost") {
+        return ip.is_loopback();
+    }
+    let host_ip = if let Some(host) = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+    {
+        host.parse::<Ipv6Addr>().map(IpAddr::from)
+    } else {
+        host.parse::<Ipv4Addr>().map(IpAddr::from)
+    };
+    host_ip.is_ok_and(|host| host.to_canonical() == ip)
+}
+
+async fn require_dashboard_authority(
+    State(listener): State<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let destination = if listener.ip().to_canonical().is_unspecified() {
+        request
+            .extensions()
+            .get::<ConnectInfo<LocalDestination>>()
+            .and_then(|info| info.0.addr)
+    } else {
+        Some(listener)
+    };
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    let host = hosts
+        .next()
+        .and_then(|host| host.to_str().ok())
+        .and_then(|host| host.parse::<Authority>().ok());
+    if destination.is_some_and(|addr| {
+        hosts.next().is_none()
+            && host.is_some_and(|host| matches_listener(&host, addr))
+            && request
+                .uri()
+                .authority()
+                .is_none_or(|authority| matches_listener(authority, addr))
+    }) {
+        next.run(request).await
+    } else {
+        bad("Invalid dashboard authority").into_response()
+    }
+}
+
 pub async fn serve(
     database: PathBuf,
     assets: PathBuf,
-    listener: tokio::net::TcpListener,
+    listener: TcpListener,
     control: PathBuf,
     shutdown: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<()> {
@@ -439,10 +522,18 @@ pub async fn serve(
         })
         .fallback_service(static_files)
         .with_state(database);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = shutdown.await;
-        })
-        .await?;
+    let addr = listener.local_addr()?;
+    let app = app.layer(middleware::from_fn_with_state(
+        addr,
+        require_dashboard_authority,
+    ));
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<LocalDestination>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = shutdown.await;
+    })
+    .await?;
     Ok(())
 }
