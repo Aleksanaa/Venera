@@ -1100,7 +1100,18 @@ fn negotiated_attribution_survives_independent_archive_progress() {
     );
     assert_eq!(raw[0]["event"]["record"]["text"], "before PID reuse");
     let (_, body) = get(addr, "/api/export");
-    let revisions: Vec<_> = messages(&body)
+    assert!(
+        messages(&body)
+            .into_iter()
+            .all(|row| row["event"]["type"] != "attribution_revision")
+    );
+    let cli_export = Command::new(env!("CARGO_BIN_EXE_venera-debug-host"))
+        .args(["export", "--database"])
+        .arg(warm.path().join("history.db"))
+        .output()
+        .unwrap();
+    assert!(cli_export.status.success());
+    let revisions: Vec<_> = messages(&String::from_utf8(cli_export.stdout).unwrap())
         .into_iter()
         .filter(|row| row["event"]["type"] == "attribution_revision")
         .collect();

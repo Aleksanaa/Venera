@@ -1,4 +1,6 @@
-use crate::store::{ExportRange, Result, export_message, visible_event_predicate};
+use crate::store::{
+    ExportCursor, ExportRange, Result, export_message, visible_event_predicate,
+};
 use axum::{
     Json, Router,
     body::{Body, Bytes},
@@ -307,7 +309,7 @@ async fn export(
     let range = filters.range()?;
     let instance = filters.instance()?;
     let mut cursor = tokio::task::spawn_blocking(move || {
-        crate::store::ExportCursor::open(&path).map_err(internal)
+        ExportCursor::open(&path, true).map_err(internal)
     })
     .await
     .map_err(internal)??;

@@ -730,7 +730,7 @@ pub(super) struct ExportCursor {
 }
 
 impl ExportCursor {
-    pub(super) fn open(path: &Path) -> Result<Self> {
+    pub(super) fn open(path: &Path, visible_only: bool) -> Result<Self> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(std::time::Duration::from_secs(2))?;
         let raw = if has_raw(&db)? {
@@ -740,8 +740,9 @@ impl ExportCursor {
         };
         let upper: i64 =
             db.query_row("SELECT COALESCE(MAX(id),0) FROM events", [], |r| r.get(0))?;
+        let condition = if visible_only { "revision_target IS NULL AND" } else { "" };
         let sql = format!(
-            "SELECT id,received_at,message,{raw} FROM events WHERE id>?1 AND id<=?2 ORDER BY id LIMIT 1"
+            "SELECT id,received_at,message,{raw} FROM events WHERE {condition} id>?1 AND id<=?2 ORDER BY id LIMIT 1"
         );
         Ok(Self {
             db,
@@ -767,7 +768,7 @@ impl ExportCursor {
 }
 
 pub fn export(path: &Path, out: &mut impl Write, range: &ExportRange) -> Result<()> {
-    let mut cursor = ExportCursor::open(path)?;
+    let mut cursor = ExportCursor::open(path, false)?;
     while let Some((received, _, message)) = cursor.next_row()? {
         if !range.contains(&received)? {
             continue;

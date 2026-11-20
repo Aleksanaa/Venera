@@ -430,6 +430,19 @@ fn mixed_history_filters_projection_and_exports_rpc_notifications() {
     assert_eq!(detail["raw_message"], raw);
     assert_eq!(detail["message"]["text"], "projection Hello");
     assert_eq!(server.ids("?q=projection"), ["9007199254740996"]);
+    db.execute(
+        "INSERT INTO events(id,received_at,message,raw_message,revision_target) VALUES(9007199254740997,'2026-11-10T08:00:04Z','{\"major\":1,\"type\":\"attribution_revision\"}','{\"type\":\"attribution_revision\"}','1')",
+        [],
+    )
+    .unwrap();
+    let (status, unfiltered) = server.get("/api/export");
+    assert_eq!(status, 200);
+    assert!(
+        unfiltered
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .all(|row| row["message"]["type"] != "attribution_revision")
+    );
     let (status, body) = server.get("/api/export?component=UMD&level=error&program=42&q=HELLO");
     assert_eq!(status, 200);
     let rows: Vec<Value> = body
