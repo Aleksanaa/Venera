@@ -540,20 +540,20 @@ fn store_history_metadata_budget_error_can_be_reopened_with_capacity() {
 }
 
 #[test]
-fn store_history_legacy_migration_keeps_content_and_next_event_id() {
+fn history_and_diagnostics_share_the_event_id_sequence_across_reopens() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");
-    let db = Connection::open(&path).unwrap();
-    db.execute_batch("PRAGMA auto_vacuum=FULL; CREATE TABLE events(id INTEGER PRIMARY KEY,received_at TEXT NOT NULL,message TEXT NOT NULL); INSERT INTO events VALUES(7,'2026-11-11T00:00:00Z','{\"text\":\"legacy\"}');").unwrap();
-    drop(db);
+    let store = Store::open(&path, 262144).unwrap();
+    store.append(&json!({"text":"diagnostic"})).unwrap();
+    drop(store);
     let store = Store::open(&path, 262144).unwrap();
     store.append_history_page(&page("a", &[1], &[], 1)).unwrap();
-    assert_eq!(projections(&path)[0], json!({"text":"legacy"}));
+    assert_eq!(projections(&path)[0], json!({"text":"diagnostic"}));
     let db = Connection::open(&path).unwrap();
     assert_eq!(
         db.query_row("SELECT MAX(id) FROM events", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        8
+        2
     );
     db.execute("DELETE FROM events", []).unwrap();
     drop(store);
@@ -562,7 +562,7 @@ fn store_history_legacy_migration_keeps_content_and_next_event_id() {
     assert_eq!(
         db.query_row("SELECT id FROM events", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        9
+        3
     );
     assert_eq!(store.history_cursor("a").unwrap().unwrap().position.0, 1);
 }

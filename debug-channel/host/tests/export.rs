@@ -3,21 +3,22 @@ use serde_json::{json, Value};
 use std::process::{Command, Output};
 
 const BIN: &str = env!("CARGO_BIN_EXE_venera-debug-host");
+const ARCHIVE_SCHEMA: &str = include_str!("support/archive.sql");
 
 #[test]
 fn export_mixed_history_keeps_rpc_notifications() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TABLE events(id INTEGER PRIMARY KEY,received_at TEXT NOT NULL,message TEXT NOT NULL,raw_message TEXT)").unwrap();
+    db.execute_batch(ARCHIVE_SCHEMA).unwrap();
     let raw = "{\n \"jsonrpc\": \"2.0\", \"method\": \"log\", \"params\": {\"stream_id\":\"stream\",\"seq\":\"18446744073709551615\",\"observed_at\":\"2026-11-10T08:00:01Z\",\"source\":\"driver\",\"component\":\"UMD\",\"level\":\"ERROR\",\"raw_level\":\"error\",\"counter\":18446744073709551615,\"text\":\"中文  🙂\\nnext\"} }";
     db.execute(
-        "INSERT INTO events VALUES(1,'2026-11-10T08:00:01Z',?1,?2)",
+        "INSERT INTO events(id,received_at,message,raw_message) VALUES(1,'2026-11-10T08:00:01Z',?1,?2)",
         params![r#"{"type":"log","text":"projection"}"#, raw],
     )
     .unwrap();
     db.execute(
-        "INSERT INTO events VALUES(2,'2026-11-10T08:00:02Z','{\"text\":\"legacy\"}',NULL)",
+        "INSERT INTO events(id,received_at,message) VALUES(2,'2026-11-10T08:00:02Z','{\"type\":\"host.started\"}')",
         [],
     )
     .unwrap();
@@ -40,7 +41,7 @@ fn export_mixed_history_keeps_rpc_notifications() {
         rows,
         vec![
             json!({"received_at":"2026-11-10T08:00:01Z","message":{"jsonrpc":"2.0","method":"log","params":{"stream_id":"stream","seq":"18446744073709551615","observed_at":"2026-11-10T08:00:01Z","source":"driver","component":"UMD","level":"ERROR","raw_level":"error","counter":18446744073709551615u64,"text":"中文  🙂\nnext"}}}),
-            json!({"received_at":"2026-11-10T08:00:02Z","message":{"text":"legacy"}}),
+            json!({"received_at":"2026-11-10T08:00:02Z","message":{"type":"host.started"}}),
         ]
     );
     assert!(text.contains("\"counter\":18446744073709551615"));
@@ -51,7 +52,7 @@ fn export_selects_received_time_interval_through_cli() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT,received_at TEXT NOT NULL,message TEXT NOT NULL)").unwrap();
+    db.execute_batch(ARCHIVE_SCHEMA).unwrap();
     let fixtures = [
         (
             "2026-11-10T08:00:00Z",

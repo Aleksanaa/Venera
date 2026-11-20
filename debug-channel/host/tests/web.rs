@@ -37,7 +37,7 @@ impl Server {
         std::fs::write(assets.join("app.js"), "window.historyReady=true;").unwrap();
         if populate {
             let db = Connection::open(dir.path().join("history.db")).unwrap();
-            db.execute_batch("PRAGMA auto_vacuum=FULL; CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT,received_at TEXT NOT NULL,message TEXT NOT NULL)").unwrap();
+            db.execute_batch(include_str!("support/archive.sql")).unwrap();
             for (id, received, raw) in [
                 (
                     "9007199254740993",
@@ -56,7 +56,7 @@ impl Server {
                 ),
             ] {
                 db.execute(
-                    "INSERT INTO events VALUES(?1,?2,?3)",
+                    "INSERT INTO events(id,received_at,message) VALUES(?1,?2,?3)",
                     params![id, received, raw],
                 )
                 .unwrap();

@@ -17,6 +17,34 @@ const fn bytes_per_archive_page(page_size: u64) -> u64 {
 pub const MIN_STORAGE_BYTES: u64 = WORKSPACE_RESERVE + 8 * bytes_per_archive_page(4096);
 
 const EVENTS: &str = "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, received_at TEXT NOT NULL, message TEXT NOT NULL, raw_message TEXT)";
+// Revision targets mark archival metadata. The applied position keeps each
+// log's projection monotonic through delayed gap recovery.
+const ARCHIVE_SCHEMA: &str = "
+    CREATE TABLE events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        received_at TEXT NOT NULL,
+        message TEXT NOT NULL,
+        raw_message TEXT,
+        journal_id TEXT,
+        position TEXT,
+        revision_target TEXT,
+        attribution_position TEXT
+    );
+    CREATE UNIQUE INDEX events_history_identity ON events(journal_id,position);
+    CREATE TABLE history_checkpoints(journal_id TEXT PRIMARY KEY, position TEXT NOT NULL);
+    CREATE TABLE history_missing(
+        id INTEGER PRIMARY KEY, journal_id TEXT NOT NULL, received_at TEXT NOT NULL,
+        first TEXT NOT NULL, last TEXT NOT NULL
+    );
+    CREATE TRIGGER record_history_missing AFTER INSERT ON events
+        WHEN NEW.journal_id IS NOT NULL AND NEW.position IS NULL AND NEW.raw_message IS NULL
+            AND json_extract(NEW.message,'$.reason')='retention_expired'
+        BEGIN
+            INSERT INTO history_missing(id,journal_id,received_at,first,last) VALUES(
+                NEW.id,NEW.journal_id,NEW.received_at,json_extract(NEW.message,'$.first_position'),
+                json_extract(NEW.message,'$.last_position')
+            );
+        END;";
 const DIAGNOSTIC: &str = "INSERT INTO events(received_at,message,raw_message) VALUES (?1,?2,?3)";
 
 #[derive(Debug)]
@@ -72,21 +100,11 @@ impl Store {
             return Err(format!("this archive uses {page_size}-byte pages and requires a storage budget of at least {minimum} bytes").into());
         }
         let pages = max_bytes.map(|n| ((n - WORKSPACE_RESERVE) / per_page).min(0xfffffffe));
-        db.execute_batch(EVENTS)?;
+
         let mode: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
         let synchronous: u32 = db.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
         if mode != "truncate" || synchronous != 2 {
             return Err("database requires TRUNCATE journaling and FULL synchronization".into());
-        }
-        let has_raw: bool = db
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('events') WHERE name='raw_message'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|v| v != 0)?;
-        if !has_raw {
-            db.execute("ALTER TABLE events ADD COLUMN raw_message TEXT", [])?;
         }
         let auto: u32 = db.query_row("PRAGMA auto_vacuum", [], |row| row.get(0))?;
         if auto != 1 {
@@ -97,6 +115,19 @@ impl Store {
             &store.db,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        if tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| r.get::<_,bool>(0))? {
+            tx.execute_batch(ARCHIVE_SCHEMA)?;
+        } else {
+        let has_raw: bool = tx
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('events') WHERE name='raw_message'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|v| v != 0)?;
+        if !has_raw {
+            tx.execute("ALTER TABLE events ADD COLUMN raw_message TEXT", [])?;
+        }
         let sql: String = tx.query_row(
             "SELECT sql FROM sqlite_master WHERE name='events'",
             [],
@@ -106,6 +137,7 @@ impl Store {
             tx.execute_batch("ALTER TABLE events RENAME TO events_previous; CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, received_at TEXT NOT NULL, message TEXT NOT NULL, raw_message TEXT); INSERT INTO events(id,received_at,message,raw_message) SELECT id,received_at,message,raw_message FROM events_previous ORDER BY id; DROP TABLE events_previous;")?;
         }
         Self::migrate_history(&tx)?;
+        }
         if let Some(pages) = pages {
             while tx.query_row(
                 "SELECT page_count-freelist_count FROM pragma_page_count,pragma_freelist_count",
@@ -179,8 +211,7 @@ impl Store {
                 let probe = Connection::open_in_memory()?;
                 probe.pragma_update(None, "page_size", self.page_size)?;
                 probe.execute_batch("PRAGMA auto_vacuum=FULL;")?;
-                probe.execute_batch(EVENTS)?;
-                Self::migrate_history(&probe)?;
+                probe.execute_batch(ARCHIVE_SCHEMA)?;
                 probe.pragma_update(None, "max_page_count", pages)?;
                 if matches!(probe.execute(DIAGNOSTIC,params![received,text,raw]),Err(Error::SqliteFailure(e,_)) if e.code==ErrorCode::DiskFull)
                 {
