@@ -78,57 +78,6 @@ test('采集提示贯穿连接与报告读取，完成后展示报告', async ()
   expect(screen.getByRole('button', { name: '刷新' })).toBeEnabled();
 });
 
-test('刷新期间保留报告与时间，失败后重试更新报告', async () => {
-  let pending: ReturnType<typeof deferredResponse> | null = null;
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string) =>
-      url === '/api/connection'
-        ? json(connection)
-        : (pending?.promise ?? json(report)),
-    ),
-  );
-  const user = userEvent.setup();
-  render(<SystemInfo />);
-  expect(await screen.findByText('Graphics')).toBeVisible();
-  pending = deferredResponse();
-  await user.click(screen.getByRole('button', { name: '刷新' }));
-  expect(screen.getByText('Degraded')).toBeVisible();
-  expect(screen.getByText(/采集时间/)).toHaveTextContent(
-    '2026年11月11日 10:00:00',
-  );
-  expect(screen.getByRole('button', { name: '正在刷新' })).toBeDisabled();
-  expect(
-    screen.getByRole('status', { name: '正在采集系统信息…' }),
-  ).toBeVisible();
-  await act(async () =>
-    pending?.resolve(json({ error: '客户机暂时离线' }, 503)),
-  );
-  expect(screen.getByText('客户机暂时离线')).toBeVisible();
-  expect(screen.getByText('Degraded')).toBeVisible();
-  expect(screen.getByText(/采集时间/)).toHaveTextContent(
-    '2026年11月11日 10:00:00',
-  );
-  expect(screen.queryByRole('status')).not.toBeInTheDocument();
-  pending = deferredResponse();
-  await user.click(screen.getByRole('button', { name: '刷新' }));
-  expect(screen.queryByText('客户机暂时离线')).not.toBeInTheDocument();
-  expect(screen.getByText(/采集时间/)).toHaveTextContent(
-    '2026年11月11日 10:00:00',
-  );
-  expect(
-    screen.getByRole('status', { name: '正在采集系统信息…' }),
-  ).toBeVisible();
-  await act(async () =>
-    pending?.resolve(json({ ...report, collected_at: '2026-11-11T11:30:00Z' })),
-  );
-  expect(screen.getByText(/采集时间/)).toHaveTextContent(
-    '2026年11月11日 11:30:00',
-  );
-  expect(screen.queryByRole('status')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: '刷新' })).toBeEnabled();
-});
-
 test('展示连接响应中的实际协议与服务版本', async () => {
   vi.stubGlobal(
     'fetch',
@@ -320,25 +269,14 @@ test('report metadata follows language selection and preserves collected hardwar
   });
 });
 
-test('展示连接上下文、系统字段与诊断提示，刷新失败保留报告并可恢复', async () => {
-  let failed = false;
-  let updated = false;
+test('展示连接与诊断，刷新期间保留报告，失败后重试更新报告', async () => {
+  let connectionResponse = json({ ...connection, connected: false });
+  let reportResponse = Promise.resolve(json(report));
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (url: string) => {
-      if (failed) return json({ error: '采集通道尚未配置' }, 503);
-      if (url === '/api/connection')
-        return json({
-          ...connection,
-          connected: updated,
-          last_received_at: updated ? '2026-11-11T10:02:00Z' : null,
-        });
-      return json(
-        updated
-          ? { ...report, collected_at: '2026-11-11T10:02:00Z', session_id: 5 }
-          : report,
-      );
-    }),
+    vi.fn(async (url: string) =>
+      url === '/api/connection' ? connectionResponse : reportResponse,
+    ),
   );
   const user = userEvent.setup();
   render(<SystemInfo />);
@@ -357,20 +295,52 @@ test('展示连接上下文、系统字段与诊断提示，刷新失败保留�
   expect(screen.getByText('异常')).toBeVisible();
   expect(screen.getByText('请检查驱动状态')).toBeVisible();
   expect(screen.getByText(/会话：4/)).toBeVisible();
-  failed = true;
+  const failedReport = deferredResponse();
+  connectionResponse = json({ error: '接收端暂时离线' }, 503);
+  reportResponse = failedReport.promise;
   await user.click(screen.getByRole('button', { name: '刷新' }));
-  expect(await screen.findAllByText('采集通道尚未配置')).toHaveLength(2);
-  expect(screen.getByText('Degraded')).toBeVisible();
-  expect(screen.getByText(/最后采集时间/)).toHaveTextContent(
-    '2026年11月11日 10:00:00',
+  expect(screen.getByRole('button', { name: '正在刷新' })).toBeDisabled();
+  expect(
+    screen.getByRole('status', { name: '正在采集系统信息…' }),
+  ).toBeVisible();
+  const expectPreviousReport = () => {
+    expect(screen.getByText('Degraded')).toBeVisible();
+    expect(screen.getByText(/采集时间/)).toHaveTextContent(
+      '2026年11月11日 10:00:00',
+    );
+  };
+  expectPreviousReport();
+  await act(async () =>
+    failedReport.resolve(json({ error: '客户机暂时离线' }, 503)),
   );
-  failed = false;
-  updated = true;
+  expect(screen.getByText('接收端暂时离线')).toBeVisible();
+  expect(screen.getByText('客户机暂时离线')).toBeVisible();
+  expectPreviousReport();
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+  const retry = deferredResponse();
+  connectionResponse = json({
+    ...connection,
+    last_received_at: '2026-11-11T10:02:00Z',
+  });
+  reportResponse = retry.promise;
   await user.click(screen.getByRole('button', { name: '刷新' }));
   expect(await screen.findByText('已连接')).toBeVisible();
+  expect(screen.queryByText('客户机暂时离线')).not.toBeInTheDocument();
+  expectPreviousReport();
+  expect(
+    screen.getByRole('status', { name: '正在采集系统信息…' }),
+  ).toBeVisible();
+  await act(async () =>
+    retry.resolve(
+      json({ ...report, collected_at: '2026-11-11T10:02:00Z', session_id: 5 }),
+    ),
+  );
   expect(screen.getByText(/会话：5/)).toHaveTextContent(
     '2026年11月11日 10:02:00',
   );
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '刷新' })).toBeEnabled();
 });
 
 test('初次采集失败展示实际错误，刷新后显示系统报告', async () => {
