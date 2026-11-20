@@ -557,38 +557,70 @@ fn archive_write_lock_preserves_control_responses_and_flushes_diagnostics() {
     let mut service = Service::start(dir.path());
     let mut guest = Guest::accept_with_status_burst(&listener, "journal-a", 1, 1, 60);
     let read = first_read(&mut guest);
+    let wait_for_connection = |description: &str, ready: &dyn Fn(&Value) -> bool| {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let connection = control(dir.path(), "connection.get");
+            if ready(&connection) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{description}: {connection}");
+            sleep(Duration::from_millis(10));
+        }
+    };
+    wait_for_connection("control negotiation", &|connection| {
+        connection["ready"] == true
+    });
+
+    fn retry_busy<T>(operation: impl Fn() -> rusqlite::Result<T>) -> T {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            match operation() {
+                Err(rusqlite::Error::SqliteFailure(error, _))
+                    if error.code == rusqlite::ErrorCode::DatabaseBusy
+                        && Instant::now() < deadline =>
+                {
+                    sleep(Duration::from_millis(10));
+                }
+                result => return result.unwrap(),
+            }
+        }
+    }
+
     let db = Connection::open(dir.path().join("history.db")).unwrap();
-    db.busy_timeout(Duration::from_secs(2)).unwrap();
-    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    db.busy_timeout(Duration::ZERO).unwrap();
+    retry_busy(|| db.execute_batch("BEGIN IMMEDIATE"));
     guest.page(
         &read,
         json!([record("journal-a", 1, "locked history")]),
         json!([]),
         1,
     );
-    let release = Instant::now() + Duration::from_millis(5750);
+    wait_for_connection("history write contention", &|connection| {
+        connection["history"]["state"] == "waiting"
+    });
     for _ in 0..5 {
         assert_eq!(control(dir.path(), "status.get")["revision"], "1");
-        sleep(Duration::from_millis(500));
     }
     assert_eq!(service.child.try_wait().unwrap(), None);
-    assert_eq!(
-        control(dir.path(), "connection.get")["archive_writes"]["state"],
-        "waiting"
-    );
-    sleep(release.saturating_duration_since(Instant::now()));
+    wait_for_connection("diagnostic write contention", &|connection| {
+        connection["archive_writes"]["state"] == "waiting"
+    });
     db.execute_batch("COMMIT").unwrap();
     let ack = guest.ack("1");
     guest.reply(&ack, ack["params"].clone());
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        let count: i64 = db
-            .query_row(
+    let status_count = || {
+        retry_busy(|| {
+            db.query_row(
                 "SELECT coalesce(sum(CASE WHEN json_extract(message,'$.type')='status' THEN 1 WHEN json_extract(message,'$.kind')='status' THEN json_extract(message,'$.count') ELSE 0 END),0) FROM events",
                 [],
-                |r| r.get(0),
+                |r| r.get::<_, i64>(0),
             )
-            .unwrap();
+        })
+    };
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let count = status_count();
         if count == 300 {
             break;
         }
@@ -596,17 +628,23 @@ fn archive_write_lock_preserves_control_responses_and_flushes_diagnostics() {
         sleep(Duration::from_millis(10));
     }
     assert_eq!(texts(dir.path()), ["locked history"]);
-    assert_eq!(
-        control(dir.path(), "connection.get")["archive_writes"]["state"],
-        "ready"
-    );
-    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    wait_for_connection("diagnostics drained", &|connection| {
+        connection["archive_writes"]["state"] == "ready"
+    });
+    retry_busy(|| db.execute_batch("BEGIN IMMEDIATE"));
     assert_eq!(control(dir.path(), "status.get")["revision"], "1");
+    // Leave a control connection pending so its EOF marks collector shutdown.
+    let mut pending = UnixStream::connect(dir.path().join("control.sock")).unwrap();
+    pending.set_read_timeout(Some(TIMEOUT)).unwrap();
+    wait_for_connection("shutdown diagnostic write contention", &|connection| {
+        connection["archive_writes"]["state"] == "waiting"
+    });
     assert_eq!(
         unsafe { libc::kill(service.child.id() as i32, libc::SIGTERM) },
         0
     );
-    sleep(Duration::from_millis(100));
+    assert_eq!(pending.read(&mut [0]).unwrap(), 0);
+    assert_eq!(service.child.try_wait().unwrap(), None);
     db.execute_batch("COMMIT").unwrap();
     let deadline = Instant::now() + TIMEOUT;
     loop {
@@ -617,15 +655,7 @@ fn archive_write_lock_preserves_control_responses_and_flushes_diagnostics() {
         assert!(Instant::now() < deadline, "service shutdown deadline");
         sleep(Duration::from_millis(10));
     }
-    assert_eq!(
-        db.query_row(
-            "SELECT coalesce(sum(CASE WHEN json_extract(message,'$.type')='status' THEN 1 WHEN json_extract(message,'$.kind')='status' THEN json_extract(message,'$.count') ELSE 0 END),0) FROM events",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        360
-    );
+    assert_eq!(status_count(), 360);
 }
 
 #[test]

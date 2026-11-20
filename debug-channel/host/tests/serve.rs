@@ -758,7 +758,8 @@ fn receive_control_reconnect_and_export_through_cli() {
 fn capacity_evicts_oldest_and_reclaims_physical_space() {
     let dir = TempDir::new().unwrap();
     let listener = UnixListener::bind(dir.path().join("guest.sock")).unwrap();
-    let _receiver = start(dir.path(), "131072");
+    let budget = 131072u64;
+    let _receiver = start(dir.path(), &budget.to_string());
     let mut guest = accept(&listener);
     let mut reader = BufReader::new(guest.try_clone().unwrap());
     bootstrap(&mut guest, &mut reader);
@@ -770,8 +771,22 @@ fn capacity_evicts_oldest_and_reclaims_physical_space() {
             json!({"forwarding_enabled":true,"revision":"1","effective_filter":{"components":[],"levels":[],"targets":[]},"expires_at":null,"health":{},"loss":{}}),
         ),
     );
-    for seq in 0..100 {
-        send(&mut guest, log(seq, &"x".repeat(3000)));
+    let payload = "x".repeat(3000);
+    let wait_for_sequence = |seq: u64| {
+        let seq = seq.to_string();
+        wait_for(dir.path(), |rows| {
+            rows.iter().any(|row| row["message"]["seq"] == seq)
+        })
+    };
+    send(&mut guest, log(0, &payload));
+    wait_for_sequence(0);
+    // Each batch must make durable progress while the archive cycles through eviction.
+    for first in (1..100).step_by(10) {
+        let end = (first + 10).min(100);
+        for seq in first..end {
+            send(&mut guest, log(seq, &payload));
+        }
+        wait_for_sequence(end - 1);
     }
     send(&mut guest, log(100, "newest"));
     let rows = wait_for(dir.path(), |rows| {
@@ -784,6 +799,14 @@ fn capacity_evicts_oldest_and_reclaims_physical_space() {
     assert_eq!(sequences.last(), Some(&100));
     assert!(sequences[0] > 0);
     assert!(sequences.windows(2).all(|p| p[1] == p[0] + 1));
+    let archive_bytes: u64 = ["history.db", "history.db-journal"]
+        .iter()
+        .map(|name| std::fs::metadata(dir.path().join(name)).unwrap().len())
+        .sum();
+    assert!(
+        archive_bytes <= budget,
+        "archive uses {archive_bytes} bytes"
+    );
 }
 
 #[test]
