@@ -5,7 +5,7 @@ use crate::journal::{
 use std::{
     io,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc::{self, Receiver, SyncSender},
         Arc, Mutex,
     },
@@ -22,6 +22,9 @@ const HISTORY_PAGE_BYTES: usize = MAX_FRAME_BYTES - 1024;
 const UNIX_EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
 const OWNER_POLL: Duration = Duration::from_millis(10);
 const REOPEN_DELAY: Duration = Duration::from_millis(100);
+const READY: u8 = 0;
+const RECOVERING: u8 = 1;
+const CAPTURE_LOST: u8 = 2;
 const RECOVERY_ID_BYTES: usize = 128;
 
 #[cfg(test)]
@@ -118,7 +121,7 @@ pub struct History {
     queries: SyncSender<Query>,
     stop: Arc<AtomicBool>,
     journal_id_envelope: Arc<str>,
-    recovering: Arc<AtomicBool>,
+    recovering: Arc<AtomicU8>,
 }
 
 impl History {
@@ -299,7 +302,7 @@ impl History {
         let (input, entries) = mpsc::sync_channel(2048);
         let (queries, requests) = mpsc::sync_channel(64);
         let owner_stop = stop.clone();
-        let recovering = Arc::new(AtomicBool::new(initial.is_err()));
+        let recovering = Arc::new(AtomicU8::new(if initial.is_err() { RECOVERING } else { READY }));
         let owner_recovering = recovering.clone();
         let worker = thread::Builder::new()
             .name("guest-history".into())
@@ -315,9 +318,9 @@ impl History {
                             let Some(recovery) = recovery.as_mut() else {
                                 return Err(error);
                             };
-                            let journal = recovery.reopen(&owner_stop, &requests, error, attempted_batch.take())?;
+                            let journal = recovery.reopen(&owner_stop, &requests, error, attempted_batch.take(), &owner_recovering)?;
                             next_prune = Instant::now() + Duration::from_secs(1);
-                            owner_recovering.store(false, Ordering::Release);
+                            owner_recovering.store(READY, Ordering::Release);
                             journal
                         }
                     };
@@ -333,7 +336,7 @@ impl History {
                     let Err(error) = result else {
                         return journal.close();
                     };
-                    owner_recovering.store(true, Ordering::Release);
+                    owner_recovering.store(RECOVERING, Ordering::Release);
                     opened = Err(error);
                 }
             })?;
@@ -357,7 +360,7 @@ impl History {
     }
 
     pub fn storage_error(&self) -> Option<io::Error> {
-        self.recovering.load(Ordering::Acquire).then(|| io::Error::new(io::ErrorKind::WouldBlock, "History is recovering"))
+        (self.recovering.load(Ordering::Acquire) != READY).then(|| io::Error::new(io::ErrorKind::WouldBlock, "History is recovering"))
     }
 
     fn prepare_input(&self, mut entry: JournalInput) -> io::Result<JournalInput> {
@@ -406,7 +409,7 @@ impl History {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             if during_recovery == QueueDuringRecovery::Retry
-                && self.recovering.load(Ordering::Acquire)
+                && self.recovering.load(Ordering::Acquire) != READY
             {
                 return Err(retry_history());
             }
@@ -417,8 +420,12 @@ impl History {
                     return Err(io::ErrorKind::BrokenPipe.into())
                 }
             }
-            if during_recovery != QueueDuringRecovery::Wait
-                && self.recovering.load(Ordering::Acquire)
+            // Race the end of recovery with rejecting this capture. If the owner
+            // already resumed, keep the capture and retry the send.
+            if during_recovery == QueueDuringRecovery::WhileSpace
+                && self.recovering.compare_exchange(
+                    RECOVERING, CAPTURE_LOST, Ordering::AcqRel, Ordering::Acquire,
+                ) != Err(READY)
             {
                 return Err(retry_history());
             }
@@ -693,6 +700,7 @@ impl Recovery {
         requests: &Receiver<Query>,
         mut error: io::Error,
         mut batch: Option<(HistoryRange, Vec<JournalInput>)>,
+        state: &AtomicU8,
     ) -> io::Result<Journal> {
         let interrupted_at = now_ms();
         let event = HistoryEvent::Gap {
@@ -739,11 +747,15 @@ impl Recovery {
                 }
                 if let Some((before, entries)) = &batch {
                     if !interruption_recorded && before.journal_id == range.journal_id {
-                        if range.high_water == before.high_water {
+                        let reconciled = if range.high_water == before.high_water {
                             append_owner_batch(&mut journal, entries.clone())?;
-                            return Ok(journal);
-                        }
-                        if range.high_water.0.saturating_sub(before.high_water.0) >= entries.len() as u64 {
+                            true
+                        } else {
+                            range.high_water.0.saturating_sub(before.high_water.0) >= entries.len() as u64
+                        };
+                        if reconciled && state.compare_exchange(
+                            RECOVERING, READY, Ordering::AcqRel, Ordering::Acquire,
+                        ).is_ok() {
                             return Ok(journal);
                         }
                     }

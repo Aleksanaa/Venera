@@ -314,3 +314,96 @@ fn shutdown_completes_during_repeated_open_failures() {
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     shutdown.join().unwrap();
 }
+
+#[test]
+fn capture_overflow_survives_batch_reconciliation() {
+    for published in [true, false] {
+        let directory = Directory::new();
+        let path = directory.0.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (opening, retry) = mpsc::channel();
+        let (resume, gate) = mpsc::channel();
+        let mut attempt = 0;
+        let (history, owner) =
+            History::start_recovering(stop.clone(), BOOT.into(), STREAM.into(), move || {
+                attempt += 1;
+                if attempt == 2 {
+                    opening.send(()).unwrap();
+                    gate.recv_timeout(WAIT).unwrap();
+                    return Err(io::Error::other("storage unavailable"));
+                }
+                if attempt == 3 {
+                    // Exercise a second interruption after the next journal publication.
+                    FAIL_AFTER_APPEND.set(true);
+                }
+                open(&path, "retained")
+            })
+            .unwrap();
+        let obstruction = directory.0.join("metadata.pending");
+        if published {
+            let state = Arc::new(Mutex::new(crate::state::State::new(STREAM.into(), true)));
+            history
+                .forwarding(true, state, |_| {
+                    FAIL_AFTER_APPEND.set(true);
+                    Ok(())
+                })
+                .unwrap();
+        } else {
+            fs::create_dir(&obstruction).unwrap();
+        }
+        history.append(input("trigger")).unwrap();
+        retry.recv_timeout(WAIT).unwrap();
+        for n in 0..2048 {
+            history.append(input(&n.to_string())).unwrap();
+        }
+        assert_eq!(
+            history.append(input("overflow")).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        if !published {
+            fs::remove_dir(obstruction).unwrap();
+        }
+        resume.send(()).unwrap();
+        let deadline = Instant::now() + WAIT;
+        while history.range().map_or(true, |r| r.high_water.0 < 2049) {
+            assert!(Instant::now() < deadline, "queue drain deadline");
+            thread::sleep(OWNER_POLL);
+        }
+        stop.store(true, Ordering::Release);
+        owner.join().unwrap().unwrap();
+        let journal = open(&directory.0, "retained").unwrap().journal;
+        assert_eq!(journal.range().unwrap().high_water.0, 2050);
+        let mut after = None;
+        let mut expected = ["trigger".into(), "history_interrupted".into()]
+            .into_iter()
+            .chain((0..2048).map(|n| n.to_string()))
+            .enumerate();
+        loop {
+            let page = journal
+                .read(
+                    HistoryRead {
+                        after,
+                        through: None,
+                        limit: 256,
+                    },
+                    HISTORY_PAGE_BYTES,
+                )
+                .unwrap();
+            if page.records.is_empty() {
+                break;
+            }
+            for record in page.records {
+                let (index, reason) = expected.next().unwrap();
+                let HistoryEvent::Gap { gap } = record.event else {
+                    panic!("expected gap")
+                };
+                assert_eq!(
+                    (record.cursor.position.0, gap.reason),
+                    (index as u64 + 1, reason)
+                );
+            }
+            after = Some(page.next);
+        }
+        assert!(expected.next().is_none());
+    }
+}
