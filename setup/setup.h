@@ -3,6 +3,8 @@
 // the build packs into the executable as a WIM (setup/payload.cmake). See main.cpp for the flow.
 #pragma once
 
+#include "components.h"
+
 #include <windows.h>
 
 #include <setupapi.h>
@@ -30,6 +32,7 @@ inline constexpr wchar_t kPanelName[] = L"Venera Display Control Panel";
 // An error to show the user: what failed, with the system's message for the error code.
 struct Failure {
     std::wstring message;
+    DWORD exit_code = ERROR_INSTALL_FAILURE;
 };
 [[noreturn]] void fail(const std::wstring& what, DWORD error);
 [[noreturn]] void fail(const std::wstring& what);
@@ -43,7 +46,7 @@ std::wstring format(const wchar_t* fmt, ...);
 std::wstring known_folder(const KNOWNFOLDERID& id);
 std::wstring system_dir();
 std::wstring self_path();
-// Runs a program from System32 hidden, waits for it, and returns its exit code; its output goes to the log.
+// Runs an absolute program path or a System32 tool, waits for it, and logs its output.
 DWORD run(const std::wstring& exe, const std::wstring& args);
 // Compares the four numbers of dotted versions ("0.1.0.85.1a2b3c4"); the commit hash after them does not rank.
 int compare_versions(const std::wstring& a, const std::wstring& b);
@@ -54,6 +57,8 @@ struct DriverPackage {
     std::wstring provider, version, cls;
     bool ours() const;
 };
+
+enum class Presence { Absent, Present, Unknown };
 
 // What the installer needs to know about the system before it changes anything (system.cpp).
 struct SystemState {
@@ -71,10 +76,13 @@ struct SystemState {
     // (Red Hat's virtio-win viogpudo, yttrium's), which the install removes once ours drives the device.
     std::vector<DriverPackage> packages;
     bool cert_exists = false;
+    components::Observed components;
+    Presence transport_msi = Presence::Unknown;
 
     std::wstring summary() const;
 };
-SystemState inspect();
+SystemState inspect(bool diagnostics = true);
+void write_inspection(const std::wstring& path);
 std::vector<DriverPackage> gpu_packages();
 // Whether a device has kHardwareId among its hardware IDs.
 bool is_virtio_gpu(HDEVINFO set, SP_DEVINFO_DATA* dev);
@@ -82,8 +90,12 @@ bool is_virtio_gpu(HDEVINFO set, SP_DEVINFO_DATA* dev);
 // Reports a step: overall percentage and what is being done.
 using Progress = std::function<void(int percent, const std::wstring& step)>;
 
-// install.cpp. Both return whether Windows needs a restart; both throw Failure.
-bool install(const SystemState& state, const std::wstring& version, const Progress& progress);
+// Component servicing reports whether Windows needs a restart and throws Failure on an incomplete step.
+bool install(const SystemState& state, const std::wstring& version, const Progress& progress,
+             const components::Plan& plan, const std::wstring& frontend);
+bool viosock_available();
+bool viosock_ready(bool diagnostics = true);
+inline constexpr wchar_t kViosockProductCode[] = L"{8613B23E-4728-46B4-B964-113B7A4C3CB2}";
 bool uninstall(const Progress& progress);
 // At the boot after an install (`/cleanup`): removes the packages the install replaced, once the device runs on ours.
 void cleanup();
@@ -101,6 +113,12 @@ struct Page {
     std::wstring status;  // above the progress bar
     std::vector<std::pair<int, std::wstring>> buttons;  // right-aligned; the first is the default
     size_t default_index = 0;  // the button Enter presses
+    std::wstring option;
+    bool option_checked = true;
+    bool component_page = false;
+    components::Selection selected;
+    bool transport_available = false;
+    bool transport_ready = false;
 };
 
 class Wizard {
@@ -109,6 +127,8 @@ public:
     ~Wizard();
     // Shows `page` until a button is pressed; returns its id (IDCANCEL for the window's close box).
     int ask(const Page& page);
+    bool option_checked() const;
+    components::Selection selection() const;
     // Shows the progress page and runs `work` on a thread meanwhile; returns its result, or sets `error`.
     bool run(const std::wstring& heading, const std::wstring& subheading,
              const std::function<bool(const Progress&)>& work, std::wstring& error);

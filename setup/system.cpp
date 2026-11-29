@@ -4,14 +4,18 @@
 #include "setup.h"
 
 #include <setupapi.h>
+#include <msi.h>
 #include <wincrypt.h>
 #include <winternl.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+
+extern "C" BOOL WINAPI SetupGetInfDriverStoreLocationW(PCWSTR, PSP_ALTPLATFORM_INFO_V2, PCWSTR, PWSTR, DWORD, PDWORD);
 
 namespace {
 
@@ -135,6 +139,46 @@ bool has_cert()
     return cert != nullptr;
 }
 
+Presence viosock_staged()
+{
+    const auto windows = known_folder(FOLDERID_Windows);
+    if (windows.empty())
+        return Presence::Unknown;
+    std::error_code ec;
+    bool uncertain = false;
+    const std::filesystem::directory_iterator end;
+    for (auto it = std::filesystem::directory_iterator(windows + L"\\INF", ec); !ec && it != end; it.increment(ec)) {
+        const auto name = upper(it->path().filename().wstring());
+        if (!name.starts_with(L"OEM") || !name.ends_with(L".INF"))
+            continue;
+        HINF inf = SetupOpenInfFileW(it->path().c_str(), nullptr, INF_STYLE_WIN4, nullptr);
+        if (inf == INVALID_HANDLE_VALUE) {
+            uncertain = true;
+            continue;
+        }
+        // Match the upstream Windows 11 x64 INF's version, catalog, provider, and Driver Store name.
+        INFCONTEXT line{};
+        wchar_t date[32]{}, version[32]{};
+        const bool candidate = SetupFindFirstLineW(inf, L"Version", L"DriverVer", &line) &&
+            SetupGetStringFieldW(&line, 1, date, ARRAYSIZE(date), nullptr) &&
+            SetupGetStringFieldW(&line, 2, version, ARRAYSIZE(version), nullptr) &&
+            wcscmp(date, L"07/22/2026") == 0 && wcscmp(version, L"100.103.104.30200") == 0 &&
+            _wcsicmp(inf_line(inf, L"Version", L"Provider").c_str(), L"Red Hat, Inc.") == 0 &&
+            _wcsicmp(inf_line(inf, L"Version", L"CatalogFile").c_str(), L"viosock.cat") == 0;
+        SetupCloseInfFile(inf);
+        if (candidate) {
+            wchar_t stored[MAX_PATH]{};
+            if (SetupGetInfDriverStoreLocationW(it->path().c_str(), nullptr, nullptr, stored, ARRAYSIZE(stored), nullptr)) {
+                if (_wcsicmp(std::filesystem::path(stored).filename().c_str(), L"viosock.inf") == 0)
+                    return Presence::Present;
+            } else {
+                uncertain = true;
+            }
+        }
+    }
+    return ec || uncertain ? Presence::Unknown : Presence::Absent;
+}
+
 }  // namespace
 
 bool is_virtio_gpu(HDEVINFO set, SP_DEVINFO_DATA* dev)
@@ -177,7 +221,22 @@ std::vector<DriverPackage> gpu_packages()
     return out;
 }
 
-SystemState inspect()
+static Presence viosock_msi_registration()
+{
+    HMODULE msi = LoadLibraryExW(L"msi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!msi)
+        return Presence::Unknown;
+    const auto query = reinterpret_cast<decltype(&MsiQueryProductStateW)>(GetProcAddress(msi, "MsiQueryProductStateW"));
+    const auto state = query ? query(kViosockProductCode) : INSTALLSTATE_INVALIDARG;
+    FreeLibrary(msi);
+    if (state == INSTALLSTATE_DEFAULT)
+        return Presence::Present;
+    if (state == INSTALLSTATE_UNKNOWN || state == INSTALLSTATE_ADVERTISED || state == INSTALLSTATE_ABSENT)
+        return Presence::Absent;
+    return Presence::Unknown;
+}
+
+SystemState inspect(bool diagnostics)
 {
     SystemState s;
     s.build = os_build();
@@ -198,7 +257,79 @@ SystemState inspect()
     s.installed_version = reg_string(HKEY_LOCAL_MACHINE, kUninstallKey, L"DisplayVersion");
     s.packages = gpu_packages();
     s.cert_exists = has_cert();
+    auto& c = s.components;
+    c.installed = !s.installed_version.empty();
+    c.graphics = std::any_of(s.packages.begin(), s.packages.end(), [](const auto& p) { return p.ours(); });
+    c.installed |= c.graphics;
+    if (c.graphics && !s.device_inf.empty())
+        c.collector_coupled = upper(read_inf_text(std::filesystem::path(known_folder(FOLDERID_Windows)) /
+            L"INF" / s.device_inf)).find(L"VENERADEBUGGUEST,") != std::wstring::npos;
+    const auto panel = known_folder(FOLDERID_ProgramFiles) + L"\\Venera\\" + kPanelExe;
+    c.panel = std::filesystem::is_regular_file(panel) &&
+        std::filesystem::is_regular_file(known_folder(FOLDERID_ProgramFiles) + L"\\Venera\\" + kPanelCom) &&
+        std::filesystem::is_regular_file(known_folder(FOLDERID_CommonPrograms) + L"\\Venera\\" + kPanelName + L".lnk") &&
+        !reg_string(HKEY_CLASSES_ROOT, L"DesktopBackground\\Shell\\Venera\\command", nullptr).empty();
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    SC_HANDLE service = scm ? OpenServiceW(scm, L"VeneraDebugGuest", SERVICE_QUERY_CONFIG) : nullptr;
+    if (service) {
+        std::vector<BYTE> buffer(8192);
+        DWORD needed = 0;
+        auto config = reinterpret_cast<QUERY_SERVICE_CONFIGW*>(buffer.data());
+        if (QueryServiceConfigW(service, config, buffer.size(), &needed)) {
+            int count = 0;
+            auto args = CommandLineToArgvW(config->lpBinaryPathName, &count);
+            if (args && count == 2 && _wcsicmp(args[1], L"service") == 0 &&
+                _wcsicmp(std::filesystem::path(args[0]).filename().c_str(), L"venera-debug-guest.exe") == 0) {
+                c.collector = std::filesystem::is_regular_file(args[0]);
+            }
+            LocalFree(args);
+        }
+        CloseServiceHandle(service);
+    }
+    if (scm)
+        CloseServiceHandle(scm);
+    c.transport_ready = viosock_ready(diagnostics);
+    c.transport_available = viosock_available();
+    s.transport_msi = viosock_msi_registration();
+    DWORD flags = reg_dword(HKEY_LOCAL_MACHINE, kUninstallKey, L"SelectedComponents", MAXDWORD);
+    c.selection_recorded = flags != MAXDWORD;
+    if (c.selection_recorded)
+        c.requested = {true, (flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0};
     return s;
+}
+
+void write_inspection(const std::wstring& path)
+{
+    const auto state = inspect(false);
+    auto transport_installed = state.transport_msi;
+    if (state.transport_msi != Presence::Present) {
+        const auto staged = viosock_staged();
+        if (staged == Presence::Present || state.transport_msi == Presence::Absent)
+            transport_installed = staged;
+    }
+    const auto& c = state.components;
+    const auto selection = components::current_selection(c);
+    const unsigned flags = (selection.graphics ? 1 : 0) | (selection.panel ? 2 : 0) |
+        (selection.collector ? 4 : 0) | (selection.transport ? 8 : 0);
+    auto version = state.installed_version;
+    for (auto& ch : version)
+        if (ch == L'\r' || ch == L'\n')
+            ch = L' ';
+    const wchar_t* transport = transport_installed == Presence::Present ? L"1" :
+        transport_installed == Presence::Absent ? L"0" : L"unknown";
+    const auto text = format(L"\ufeff[Venera]\r\nInstalled=%u\r\nInstalledVersion=%ls\r\nSelection=%u\r\n"
+        L"TransportReady=%u\r\nTransportAvailable=%u\r\nTransportInstalled=%ls\r\nTestSigning=%u\r\n",
+        static_cast<unsigned>(c.installed), version.c_str(), flags, static_cast<unsigned>(c.transport_ready),
+        static_cast<unsigned>(c.transport_available), transport, static_cast<unsigned>(state.test_signing));
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        fail(L"Opening the Venera status file failed");
+    DWORD size = static_cast<DWORD>(text.size() * sizeof(wchar_t)), written = 0;
+    const BOOL ok = WriteFile(file, text.data(), size, &written, nullptr);
+    const DWORD error = ok ? ERROR_WRITE_FAULT : GetLastError();
+    CloseHandle(file);
+    if (!ok || written != size)
+        fail(L"Writing the Venera status file failed", error);
 }
 
 std::wstring SystemState::summary() const

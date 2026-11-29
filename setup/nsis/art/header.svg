@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="150" height="57" viewBox="0 0 150 57" role="img" aria-labelledby="header-title">
+  <title id="header-title">Venera page header artwork</title>
+  <defs>
+    <linearGradient id="paper-sky" x1="16" y1="24" x2="150" y2="24" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/><stop offset=".46" stop-color="#F7FAFF"/><stop offset="1" stop-color="#E8F3FC"/>
+    </linearGradient>
+    <linearGradient id="paper-limb" x1="118" y1="0" x2="145" y2="65" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F3F9FF"/><stop offset=".47" stop-color="#DBEDF9"/><stop offset="1" stop-color="#C2E7F1"/>
+    </linearGradient>
+    <linearGradient id="paper-orbit" x1="41" y1="54" x2="154" y2="9" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A5D0E7" stop-opacity="0"/><stop offset=".62" stop-color="#6BAFCB" stop-opacity=".74"/><stop offset="1" stop-color="#5B88C4" stop-opacity=".46"/>
+    </linearGradient>
+    <clipPath id="header-frame"><path d="M0 0h150v57H0z"/></clipPath>
+  </defs>
+  <g clip-path="url(#header-frame)">
+    <path d="M0 0h150v57H0z" fill="url(#paper-sky)"/>
+    <path d="M96 61C108 31 129 12 156 6v55z" fill="url(#paper-limb)"/>
+    <path d="M96 61C108 31 129 12 156 6M86 61C99 28 125 7 157 1" fill="none" stroke="url(#paper-orbit)" stroke-width=".9"/>
+    <path d="M41 58C67 44 102 33 152 32" fill="none" stroke="url(#paper-orbit)" stroke-width=".7"/>
+    <circle cx="119.5" cy="33.8" r="2.55" fill="#EEF7FC"/>
+    <circle cx="119.5" cy="33.8" r="1.45" fill="#548EB7"/>
+  </g>
+</svg>
