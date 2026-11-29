@@ -77,7 +77,7 @@ HRESULT SharedImage::create_exported(const std::shared_ptr<Engine>& engine, cons
     HRESULT hr = describe(desc, castable, castable_count, &ld);
     if (FAILED(hr))
         return hr;
-    ld.host_visible = host_visible;
+    ld.kmd_access = host_visible ? LinearImageDesc::KmdAccess::reads : LinearImageDesc::KmdAccess::none;
     std::unique_ptr<SharedImage> s(new SharedImage);
     s->engine_ = engine;
     int exported = -1;

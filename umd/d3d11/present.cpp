@@ -17,14 +17,15 @@ namespace venera::umd {
 namespace {
 
 // The texture of a shared surface and the image under it: DXVK's image description for the texture, on memory that
-// is exported (*fd set; host-visible if asked) or imported (fd given).
+// is exported (*fd set; reachable by the KMD as asked) or imported (fd given).
 HRESULT surface_texture(Device& d, const D3D11_TEXTURE2D_DESC1& desc, int import_fd, uint64_t import_size,
-                        ResourceObject& out, int* export_fd, bool host_visible = false)
+                        ResourceObject& out, int* export_fd,
+                        LinearImageDesc::KmdAccess kmd_access = LinearImageDesc::KmdAccess::none)
 {
     LinearImageDesc ld;
     ld.width = desc.Width;
     ld.height = desc.Height;
-    ld.host_visible = host_visible;
+    ld.kmd_access = kmd_access;
     HRESULT hr = dxvk::image_info(d.d3d.get(), desc, &ld.format, &ld.view_formats, &ld.usage);
     if (FAILED(hr))
         return hr;
@@ -95,7 +96,7 @@ HRESULT create_blt_stage(Device& d, const ResourceObject& src, ResourceObject& o
     const D3D11_TEXTURE2D_DESC1 desc = surface_desc(src.format, src.width, src.height,
                                                     D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
     int fd = -1;
-    HRESULT hr = surface_texture(d, desc, -1, 0, out, &fd, true);
+    HRESULT hr = surface_texture(d, desc, -1, 0, out, &fd, LinearImageDesc::KmdAccess::reads);
     if (FAILED(hr))
         return hr;
     SurfaceAlias alias(d.kernel());
@@ -166,13 +167,18 @@ HRESULT create_shared_surface(Device& d, const D3D11DDIARG_CREATERESOURCE& a, D3
     // Openers sample it and may render to it; DWM's primaries are render targets.
     const UINT bind = api_bind_flags(a.BindFlags) | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     const D3D11_TEXTURE2D_DESC1 desc = surface_desc(a.Format, width, height, bind);
-    // A legacy blt-model back buffer (presentable, neither shared nor a primary): dxgkrnl has the KMD copy it into the
-    // window with the CPU, so it lives in memory the KMD can map.
+    // The KMD reaches two kinds with the CPU. A legacy blt-model back buffer (presentable, neither shared nor a
+    // primary): dxgkrnl has the KMD copy it into the window. A shared surface may be Desktop Duplication's, into which
+    // dxgkrnl has the KMD copy DWM's frame.
     const bool blt_source = (a.BindFlags & D3D10_DDI_BIND_PRESENT) && !a.pPrimaryDesc &&
                             !(a.MiscFlags & D3D10_DDI_RESOURCE_MISC_SHARED);
     out.blt_source = blt_source;
+    using KmdAccess = LinearImageDesc::KmdAccess;
+    const KmdAccess kmd_access = blt_source                                   ? KmdAccess::reads
+                                 : (a.MiscFlags & D3D10_DDI_RESOURCE_MISC_SHARED) ? KmdAccess::writes
+                                                                                  : KmdAccess::none;
     int fd = -1;
-    HRESULT hr = surface_texture(d, desc, -1, 0, out, &fd, blt_source);
+    HRESULT hr = surface_texture(d, desc, -1, 0, out, &fd, kmd_access);
     if (FAILED(hr)) {
         VENERA_WARN("shared surface: %ux%u format %d failed: 0x%08lx", width, height, a.Format, hr);
         return hr;
@@ -421,12 +427,15 @@ HRESULT present_callback(Device& d, D3DKMT_HANDLE src, D3DKMT_HANDLE dst, void* 
     return d.dxgi->pfnPresentCb(d.rt_device.handle, &p);
 }
 
-HRESULT present_allocations(Device& d, D3DKMT_HANDLE src, D3DKMT_HANDLE dst, void* dxgi_context)
+// `blt`: the KMD copies the source with the CPU, and within the present call when dxgkrnl gives it a destination that
+// another process reads on the host GPU (Desktop Duplication's surface, for DWM's blt presents). The present context
+// cannot wait for such a copy, so the source is complete before the call.
+HRESULT present_allocations(Device& d, D3DKMT_HANDLE src, D3DKMT_HANDLE dst, void* dxgi_context, bool blt)
 {
     // The runtime presents the allocations as they are: our rendering on them must be complete. The present
     // context waits for it on the GPU where it can, else we wait here.
     d.flush_clears();
-    HRESULT hr = wait_for_rendering_on_gpu(d);
+    HRESULT hr = blt ? E_NOTIMPL : wait_for_rendering_on_gpu(d);
     if (FAILED(hr))
         hr = d.wait_idle();
     if (FAILED(hr))
@@ -515,15 +524,18 @@ D3DKMT_HANDLE allocation_of(DXGI_DDI_HRESOURCE h)
     return h ? ResourceObject::from(h)->allocation : 0;
 }
 
-HRESULT APIENTRY present(DXGI_DDI_ARG_PRESENT* a)
+// `dirty_rects`: how many dirty rectangles came with the present (Present1). dxgkrnl hands them to the KMD's blt copy,
+// and they describe this frame: a present one frame behind would copy them out of the frame before and leave stale
+// pixels outside them. DWM's blt presents into Desktop Duplication's surface come with them.
+HRESULT present_surface(const DXGI_DDI_ARG_PRESENT& a, UINT dirty_rects)
 {
-    Device& d = *Device::from(a->hDevice);
-    const D3DKMT_HANDLE src = allocation_of(a->hSurfaceToPresent), dst = allocation_of(a->hDstResource);
+    Device& d = *Device::from(a.hDevice);
+    const D3DKMT_HANDLE src = allocation_of(a.hSurfaceToPresent), dst = allocation_of(a.hDstResource);
     static std::atomic<unsigned> count{0};
     const unsigned n = count.fetch_add(1, std::memory_order_relaxed);
     trace::Scope span("d3d11.present", n);
     if (!src) {
-        VENERA_WARN("Present: surface %p has no allocation", reinterpret_cast<void*>(a->hSurfaceToPresent));
+        VENERA_WARN("Present: surface %p has no allocation", reinterpret_cast<void*>(a.hSurfaceToPresent));
         return E_INVALIDARG;
     }
     if (memory_report_due()) {
@@ -534,15 +546,21 @@ HRESULT APIENTRY present(DXGI_DDI_ARG_PRESENT* a)
     // Also before: a present that blocks (on our rendering or in the KMD) never reaches the line below.
     if (n < 8 || verbose())
         VENERA_TRACE("Present #%u: src 0x%x, dst 0x%x: begin", n, src, dst);
-    ResourceObject& s = *ResourceObject::from(a->hSurfaceToPresent);
-    BltRing* ring = a->Flags.Blt && !dst && s.blt_source ? blt_ring_for(d, s) : nullptr;
-    HRESULT hr = ring ? present_blt_behind(d, *ring, s, a->pDXGIContext)
-                      : present_allocations(d, src, dst, a->pDXGIContext);
+    ResourceObject& s = *ResourceObject::from(a.hSurfaceToPresent);
+    BltRing* ring = a.Flags.Blt && !dst && !dirty_rects && s.blt_source ? blt_ring_for(d, s) : nullptr;
+    HRESULT hr = ring ? present_blt_behind(d, *ring, s, a.pDXGIContext)
+                      : present_allocations(d, src, dst, a.pDXGIContext, a.Flags.Blt);
     if (n < 8 || FAILED(hr) || verbose())
-        VENERA_TRACE("Present #%u: src 0x%x (sub %u), dst 0x%x (sub %u), flags 0x%x, interval %d -> 0x%08lx", n, src,
-                     a->SrcSubResourceIndex, dst, a->DstSubResourceIndex, a->Flags.Value,
-                     static_cast<int>(a->FlipInterval), hr);
+        VENERA_TRACE("Present #%u: src 0x%x (sub %u), dst 0x%x (sub %u), flags 0x%x, interval %d, %u dirty rects -> "
+                     "0x%08lx",
+                     n, src, a.SrcSubResourceIndex, dst, a.DstSubResourceIndex, a.Flags.Value,
+                     static_cast<int>(a.FlipInterval), dirty_rects, hr);
     return hr;
+}
+
+HRESULT APIENTRY present(DXGI_DDI_ARG_PRESENT* a)
+{
+    return present_surface(*a, 0);
 }
 
 // DXGI 1.3's present of several surfaces at once (DirectComposition hands over all its updated surfaces in one; dirty
@@ -562,7 +580,7 @@ HRESULT APIENTRY present1(DXGI_DDI_ARG_PRESENT1* a)
     p.pDXGIContext = a->pDXGIContext;
     p.Flags = a->Flags;
     p.FlipInterval = a->FlipInterval;
-    return present(&p);
+    return present_surface(p, a->pDirtyRects ? a->DirtyRects : 0);
 }
 
 // No custom present durations.

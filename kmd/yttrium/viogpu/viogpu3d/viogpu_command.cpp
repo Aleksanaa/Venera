@@ -306,7 +306,9 @@ NTSTATUS VioGpuCommand::SetCpuCopyBlt(VioGpuAllocation *src,
         return STATUS_INVALID_PARAMETER;
     }
 
-    if (!src->IsBlob() || dst->IsBlob())
+    // The destination is guest memory (a GDI window surface) or a blob, which MapCpuCopyBlt refuses unless the KMD
+    // can map it: Desktop Duplication has dxgkrnl copy DWM's frame into the capturing process's shared surface.
+    if (!src->IsBlob())
     {
         return STATUS_NOT_SUPPORTED;
     }
@@ -318,7 +320,7 @@ NTSTATUS VioGpuCommand::SetCpuCopyBlt(VioGpuAllocation *src,
     m_cpuCopyDstRect = *dstRect;
 
     // Capture the dirty sub-rectangles so only changed pixels are copied later
-    // (the copy runs from Run() at DISPATCH_LEVEL, long after pPresent is gone).
+    // (the copy usually runs from Run() at DISPATCH_LEVEL, long after pPresent is gone).
     // The list is valid only during Present(), so snapshot it here.  If it does
     // not fit, collapse to its bounding box - still far smaller than the whole
     // blt rect for a localized update, and storage stays bounded.
@@ -554,7 +556,7 @@ static NTSTATUS VioGpuCpuCopyBltPresent(VioGpuCommand *cmd,
         return STATUS_INVALID_PARAMETER;
     }
 
-    if (!src->IsBlob() || dst->IsBlob())
+    if (!src->IsBlob())
     {
         return STATUS_NOT_SUPPORTED;
     }
@@ -713,6 +715,36 @@ static UINT CountDmaCompletionPackets(char *command, char *end, UINT fenceId, BO
     return packets;
 }
 
+// Does the staged CPU blt and retires it: from Run(), or within Present for a blob destination.
+NTSTATUS VioGpuCommand::CopyCpuCopyBlt()
+{
+    if (!m_cpuCopyBlt)
+    {
+        return STATUS_NOT_FOUND;
+    }
+
+    NTSTATUS status = STATUS_INVALID_DEVICE_STATE;
+    if (m_cpuCopyBltMapped)
+    {
+        status = VioGpuCpuCopyBltPresent(this, m_cpuCopySrc, m_cpuCopyDst, &m_cpuCopySrcRect, &m_cpuCopyDstRect,
+                                         m_cpuCopySrcVa, m_cpuCopySrcMapSize, m_cpuCopyDstVa, m_cpuCopyDstMapSize,
+                                         m_cpuCopySubRects, m_cpuCopySubRectCnt);
+    }
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint(TRACE_LEVEL_WARNING,
+                 ("%s Venus/Yttrium BLT CPU-copy failed status=0x%x mapped=%u fence=%u src_res=0x%x dst_res=0x%x\n",
+                  __FUNCTION__,
+                  status,
+                  m_cpuCopyBltMapped ? 1 : 0,
+                  m_FenceId,
+                  m_cpuCopySrc ? m_cpuCopySrc->GetId() : 0,
+                  m_cpuCopyDst ? m_cpuCopyDst->GetId() : 0));
+    }
+    ClearCpuCopyBlt();
+    return status;
+}
+
 void VioGpuCommand::Run()
 {
     DbgPrint(TRACE_LEVEL_VERBOSE, ("<---> %s\n", __FUNCTION__));
@@ -723,39 +755,9 @@ void VioGpuCommand::Run()
     // them, and the last decrement to zero frees the command.
     InterlockedIncrement(&m_done);
 
-    if (m_cpuCopyBlt && m_cpuCopyBltMapped)
+    if (m_cpuCopyBlt)
     {
-        NTSTATUS copyStatus =
-            VioGpuCpuCopyBltPresent(this, m_cpuCopySrc,
-                                    m_cpuCopyDst, &m_cpuCopySrcRect,
-                                    &m_cpuCopyDstRect,
-                                    m_cpuCopySrcVa,
-                                    m_cpuCopySrcMapSize,
-                                    m_cpuCopyDstVa,
-                                    m_cpuCopyDstMapSize,
-                                    m_cpuCopySubRects,
-                                    m_cpuCopySubRectCnt);
-        if (!NT_SUCCESS(copyStatus))
-        {
-            DbgPrint(TRACE_LEVEL_WARNING,
-                     ("%s Venus/Yttrium BLT CPU-copy failed in SubmitCommand status=0x%x fence=%u src_res=0x%x dst_res=0x%x\n",
-                      __FUNCTION__,
-                      copyStatus,
-                      m_FenceId,
-                      m_cpuCopySrc ? m_cpuCopySrc->GetId() : 0,
-                      m_cpuCopyDst ? m_cpuCopyDst->GetId() : 0));
-        }
-        ClearCpuCopyBlt();
-    }
-    else if (m_cpuCopyBlt)
-    {
-        DbgPrint(TRACE_LEVEL_WARNING,
-                 ("%s Venus/Yttrium BLT CPU-copy reached SubmitCommand without mapped pointers fence=%u src_res=0x%x dst_res=0x%x\n",
-                  __FUNCTION__,
-                  m_FenceId,
-                  m_cpuCopySrc ? m_cpuCopySrc->GetId() : 0,
-                  m_cpuCopyDst ? m_cpuCopyDst->GetId() : 0));
-        ClearCpuCopyBlt();
+        CopyCpuCopyBlt();
     }
 
     if (!m_pCommand || !m_pEnd || m_pCommand >= m_pEnd)

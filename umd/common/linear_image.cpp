@@ -197,20 +197,32 @@ HRESULT LinearImage::create_exported(const VulkanDevice& d, const LinearImageDes
     export_info.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &export_info};
     mai.allocationSize = req.memoryRequirements.size;
-    // The KMD reads host-visible images with the CPU: cached memory, as uncached or write-combined reads are slow
-    // (~60 ms for a 5 MB frame).
+    // Memory property sets to try in order. An image the KMD reads is in cached memory, as uncached or write-combined
+    // reads are slow (~60 ms for a 5 MB frame). One it only writes is host-visible and device-local where it can be
+    // (memory_type prefers device-local): the GPU uses it far more than the KMD, and write-combined writes are fast.
+    // It may also go without: a small host-visible device-local heap (no resizable BAR) must not fail the surface,
+    // only the KMD's copies into it.
+    using KmdAccess = LinearImageDesc::KmdAccess;
     const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    mai.memoryTypeIndex = memory_type(d, req.memoryRequirements.memoryTypeBits,
-                                      desc.host_visible ? host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT : 0);
-    if (mai.memoryTypeIndex == UINT32_MAX && desc.host_visible)
-        mai.memoryTypeIndex = memory_type(d, req.memoryRequirements.memoryTypeBits, host);
-    if (mai.memoryTypeIndex == UINT32_MAX) {
-        VENERA_WARN("exported image: no %smemory type in image bits 0x%x", desc.host_visible ? "host-visible " : "",
-                    req.memoryRequirements.memoryTypeBits);
+    const VkMemoryPropertyFlags reads[] = {host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, host};
+    const VkMemoryPropertyFlags writes[] = {host, 0};
+    const VkMemoryPropertyFlags none[] = {0};
+    const VkMemoryPropertyFlags* tries = desc.kmd_access == KmdAccess::reads    ? reads
+                                         : desc.kmd_access == KmdAccess::writes ? writes
+                                                                                : none;
+    const size_t count = desc.kmd_access == KmdAccess::none ? 1 : 2;
+    VkResult allocated = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    for (size_t i = 0; i < count && allocated != VK_SUCCESS; i++) {
+        mai.memoryTypeIndex = memory_type(d, req.memoryRequirements.memoryTypeBits, tries[i]);
+        if (mai.memoryTypeIndex != UINT32_MAX)
+            allocated = d.vk.vkAllocateMemory(d.device, &mai, nullptr, &s->memory_);
+    }
+    if (allocated != VK_SUCCESS) {
+        VENERA_WARN("exported image: no %smemory in image bits 0x%x: %d",
+                    desc.kmd_access == KmdAccess::reads ? "host-visible " : "", req.memoryRequirements.memoryTypeBits,
+                    allocated);
         return E_OUTOFMEMORY;
     }
-    if (d.vk.vkAllocateMemory(d.device, &mai, nullptr, &s->memory_) != VK_SUCCESS)
-        return E_OUTOFMEMORY;
     s->size_ = req.memoryRequirements.size;
     hr = s->bind(p.declared_external, p.linear_pitch);
     if (FAILED(hr))

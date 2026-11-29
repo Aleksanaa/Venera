@@ -24,8 +24,13 @@ struct LinearImageDesc {
     std::vector<VkFormat> view_formats;
     VkImageUsageFlags usage = 0;
     uint32_t width = 0, height = 0;
-    // On memory the CPU can map (created exported only): the KMD copies legacy blt presents from it.
-    bool host_visible = false;
+    // How the KMD reaches the memory with the CPU (created exported only).
+    enum class KmdAccess {
+        none,
+        reads,    // it copies legacy blt presents out of the image: cached memory
+        writes,   // it copies Desktop Duplication frames into the image: device-local where possible
+    };
+    KmdAccess kmd_access = KmdAccess::none;
 };
 
 class LinearImage {

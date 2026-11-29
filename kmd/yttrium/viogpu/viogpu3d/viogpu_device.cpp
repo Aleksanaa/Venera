@@ -403,6 +403,23 @@ NTSTATUS VioGpuDevice::Present(_Inout_ DXGKARG_PRESENT *pPresent)
                 delete cmd;
                 return stageStatus;
             }
+            else if (src && dst && dst->IsBlob())
+            {
+                // A blob destination (Desktop Duplication's surface in the capturing process) is read by its owner
+                // on the host GPU, which the scheduler does not order after this present: it must be complete when
+                // Present returns. The UMD hands blt sources over rendered, so copy now. Mapping here refuses a blob
+                // the KMD cannot map while the present can still be refused.
+                NTSTATUS mapStatus = cmd->MapCpuCopyBlt(m_id);
+                if (!NT_SUCCESS(mapStatus))
+                {
+                    DbgPrint(TRACE_LEVEL_WARNING,
+                             ("%s Venus/Yttrium BLT CPU-copy into blob: map failed status=0x%x ctx=0x%x src_res=0x%x dst_res=0x%x\n",
+                              __FUNCTION__, mapStatus, m_id, src->GetId(), dst->GetId()));
+                    delete cmd;
+                    return mapStatus;
+                }
+                cmd->CopyCpuCopyBlt();
+            }
             else if (src && dst &&
                      ((dxgk_src->SegmentId != 0 && dxgk_dst->SegmentId != 0) ||
                       (src->HasCpuCopyBacking() && dst->HasCpuCopyBacking())))
