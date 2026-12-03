@@ -58,6 +58,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
       SOURCE_DIR "${PROJECT_SOURCE_DIR}"
       BINARY_DIR "${dir}"
       CMAKE_ARGS "-DCMAKE_TOOLCHAIN_FILE=${PROJECT_SOURCE_DIR}/cmake/mingw-w64-i686.cmake"
+                 "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
                  "-DVENERA_WINKITS_DIR=${VENERA_WINKITS_DIR}" "-DVENERA_RELEASE=${VENERA_RELEASE}"
       # Its own build decides what is out of date.
       BUILD_ALWAYS ON
