@@ -277,7 +277,13 @@ void APIENTRY copy_tiles(D3D12DDI_HCOMMANDLIST hl, D3D12DDI_HRESOURCE resource,
 
 void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hl, UINT count, const D3D12DDIARG_RESOURCE_BARRIER_0022* b)
 {
-    std::vector<D3D12_RESOURCE_BARRIER> barriers(count);
+    std::array<D3D12_RESOURCE_BARRIER, 16> stack_barriers;
+    std::vector<D3D12_RESOURCE_BARRIER> heap_barriers;
+    D3D12_RESOURCE_BARRIER* barriers = stack_barriers.data();
+    if (count > stack_barriers.size()) {
+        heap_barriers.resize(count);
+        barriers = heap_barriers.data();
+    }
     for (UINT i = 0; i < count; i++) {
         D3D12_RESOURCE_BARRIER& o = barriers[i];
         // Begin-only and end-only are the API's; the DDI's atomic-copy and aliasing flags are not.
@@ -301,7 +307,7 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hl, UINT count, const D3D12
             break;
         }
     }
-    list(hl)->ResourceBarrier(count, barriers.data());
+    list(hl)->ResourceBarrier(count, barriers);
 }
 
 void APIENTRY discard_resource(D3D12DDI_HCOMMANDLIST hl, D3D12DDI_HRESOURCE hr_,
@@ -616,13 +622,19 @@ void APIENTRY execute_command_lists(D3D12DDI_HCOMMANDQUEUE hq, UINT count, const
     // The runtime executes its present list before each present even when Present added nothing to it. Executing it
     // would put a wait on our completion on the context just ahead of the present, and a windowed Blt present waits for
     // the context holding the device, which blocks the CPU signal that would complete it: a deadlock. So it is skipped.
-    std::vector<ID3D12CommandList*> l;
-    l.reserve(count);
+    std::array<ID3D12CommandList*, 16> stack_lists;
+    std::vector<ID3D12CommandList*> heap_lists;
+    ID3D12CommandList** out = stack_lists.data();
+    if (count > stack_lists.size()) {
+        heap_lists.resize(count);
+        out = heap_lists.data();
+    }
+    UINT n = 0;
     for (UINT i = 0; i < count; i++)
         if (!obj(lists[i]).present_only)
-            l.push_back(list(lists[i]));
-    if (!l.empty())
-        object<CommandQueueObject>(hq)->bridge->execute(static_cast<UINT>(l.size()), l.data());
+            out[n++] = list(lists[i]);
+    if (n)
+        object<CommandQueueObject>(hq)->bridge->execute(n, out);
 }
 
 } // namespace
