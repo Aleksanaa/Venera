@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="{8613B23E-4728-46B4-B964-113B7A4C3CB2}"
+           UpgradeCode="{002679DC-E01E-4320-BEB7-7ABF19478D08}"
+           Name="Venera VirtIO Socket Transport" Manufacturer="Venera"
+           Version="0.1.302" Language="1033">
+    <Package InstallerVersion="500" InstallScope="perMachine" Compressed="yes"/>
+    <Media Id="1" Cabinet="transport.cab" EmbedCab="yes"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Condition Message="Venera VirtIO Socket Transport installs for all users on 64-bit Windows.">
+      VersionNT64 AND ALLUSERS = "1"
+    </Condition>
+
+    <!-- The installer resolves ProgramFiles64Folder; keep descendant directory IDs private. -->
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="VeneraTransportParent" Name="Venera">
+          <Directory Id="TransportDirectory" Name="VirtIO Socket Transport">
+            <Component Id="TransportInfComponent" Guid="{459EE791-52A6-4E1E-AACD-BB81C1C797D9}" Win64="yes">
+              <File Id="TransportInf" Source="payload/viosock.inf" KeyPath="yes"/>
+            </Component>
+            <Component Id="TransportCatalog" Guid="{2ECCA383-CC3C-476B-B343-D394DA08162C}" Win64="yes">
+              <File Id="TransportCat" Source="payload/viosock.cat" KeyPath="yes"/>
+            </Component>
+            <Component Id="TransportDriver" Guid="{3C84EA65-04DA-4777-A2EF-ABEDC745771B}" Win64="yes">
+              <File Id="TransportSys" Source="payload/viosock.sys" KeyPath="yes"/>
+            </Component>
+            <Component Id="TransportWinsockX64" Guid="{537012D9-57C6-4E17-A202-BA303EB0EC58}" Win64="yes">
+              <File Id="TransportWinsockX64Dll" Source="payload/viosocklib_x64.dll" KeyPath="yes"/>
+            </Component>
+            <Component Id="TransportWinsockX86" Guid="{F8A54EBC-F437-41D3-8069-18140786EC90}" Win64="yes">
+              <File Id="TransportWinsockX86Dll" Source="payload/viosocklib_x86.dll" KeyPath="yes"/>
+            </Component>
+            <Component Id="TransportWinsockService" Guid="{2AD8C7F2-041D-45A3-9B9B-D2953E9ABA15}" Win64="yes">
+              <File Id="TransportWinsockServiceExe" Source="payload/viosockwspsvc.exe" KeyPath="yes"/>
+            </Component>
+            <Component Id="TransportLicense" Guid="{33446DF5-3CC5-48B3-ABDE-74EB62CF3E5A}" Win64="yes">
+              <File Id="UpstreamLicense" Source="payload/LICENSE.txt" KeyPath="yes"/>
+            </Component>
+            <Component Id="TransportDriverLicense" Guid="{8D2EC99F-204C-404F-991D-A06C38C4EF9A}" Win64="yes">
+              <File Id="DriverLicense" Source="payload/viosock-LICENSE.txt" KeyPath="yes"/>
+            </Component>
+            <Component Id="TransportLibraryLicense" Guid="{0556DD6D-C47B-45E0-BB8B-A4C144349299}" Win64="yes">
+              <File Id="LibraryLicense" Source="payload/viosock-lib-LICENSE.txt" KeyPath="yes"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Transport" Title="VirtIO Socket Transport" Level="1" Absent="disallow" AllowAdvertise="no">
+      <ComponentRef Id="TransportInfComponent"/>
+      <ComponentRef Id="TransportCatalog"/>
+      <ComponentRef Id="TransportDriver"/>
+      <ComponentRef Id="TransportWinsockX64"/>
+      <ComponentRef Id="TransportWinsockX86"/>
+      <ComponentRef Id="TransportWinsockService"/>
+      <ComponentRef Id="TransportLicense"/>
+      <ComponentRef Id="TransportDriverLicense"/>
+      <ComponentRef Id="TransportLibraryLicense"/>
+    </Feature>
+
+    <Binary Id="TransportActions" SourceFile="transport-actions.dll"/>
+    <CustomAction Id="SetPrepareTransportData" Property="PrepareTransport" Value="[#TransportInf]"/>
+    <CustomAction Id="SetInstallTransportData" Property="InstallTransport" Value="[#TransportInf]"/>
+    <CustomAction Id="SetRemoveTransportData" Property="RemoveTransport" Value="[TransportDirectory]viosock.inf"/>
+    <CustomAction Id="SetRollbackTransportData" Property="RollbackTransport" Value="[#TransportInf]"/>
+    <CustomAction Id="PrepareTransport" BinaryKey="TransportActions" DllEntry="PrepareTransport"
+                  Execute="deferred" Impersonate="no" Return="check"/>
+    <CustomAction Id="InstallTransport" BinaryKey="TransportActions" DllEntry="InstallTransport"
+                  Execute="deferred" Impersonate="no" Return="check"/>
+    <CustomAction Id="RemoveTransport" BinaryKey="TransportActions" DllEntry="RemoveTransport"
+                  Execute="deferred" Impersonate="no" Return="check"/>
+    <CustomAction Id="RollbackTransport" BinaryKey="TransportActions" DllEntry="RemoveTransport"
+                  Execute="rollback" Impersonate="no" Return="check"/>
+
+    <InstallExecuteSequence>
+      <Custom Action="SetRemoveTransportData" Sequence="3450">Installed AND REMOVE~="ALL"</Custom>
+      <Custom Action="RemoveTransport" Sequence="3460">Installed AND REMOVE~="ALL"</Custom>
+      <Custom Action="SetPrepareTransportData" Sequence="4030">&amp;Transport = 3 AND (NOT Installed OR REINSTALL)</Custom>
+      <Custom Action="PrepareTransport" Sequence="4040">&amp;Transport = 3 AND (NOT Installed OR REINSTALL)</Custom>
+      <Custom Action="SetRollbackTransportData" Sequence="4050">&amp;Transport = 3 AND (NOT Installed OR REINSTALL)</Custom>
+      <Custom Action="RollbackTransport" Sequence="4060">&amp;Transport = 3 AND (NOT Installed OR REINSTALL)</Custom>
+      <Custom Action="SetInstallTransportData" Sequence="4070">&amp;Transport = 3 AND (NOT Installed OR REINSTALL)</Custom>
+      <Custom Action="InstallTransport" Sequence="4080">&amp;Transport = 3 AND (NOT Installed OR REINSTALL)</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>
