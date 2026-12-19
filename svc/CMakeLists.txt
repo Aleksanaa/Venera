@@ -27,3 +27,8 @@ target_compile_definitions(viogpuap PRIVATE ${svc_definitions})
 target_compile_options(viogpuap PRIVATE ${svc_options})
 target_link_libraries(viogpuap PRIVATE gdi32 user32 cfgmgr32 advapi32 wtsapi32 userenv)
 target_link_options(viogpuap PRIVATE ${svc_link_options})
+
+# Per-user helper, independent of the console resolution service.
+add_executable(railcorners WIN32 railcorners.cpp)
+target_link_libraries(railcorners PRIVATE dwmapi user32 gdi32)
+target_link_options(railcorners PRIVATE -static -static-libgcc -static-libstdc++)
