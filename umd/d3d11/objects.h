@@ -54,8 +54,20 @@ struct Device {
     std::vector<ID3D11RenderTargetView*> om_rtvs;
     ID3D11DepthStencilView* om_dsv = nullptr;
 
-    static Device* from(D3D10DDI_HDEVICE h) { return static_cast<Device*>(h.pDrvPrivate); }
-    static Device* from(DXGI_DDI_HDEVICE h) { return reinterpret_cast<Device*>(h); }
+    // The runtime serializes DDIs (no free-threaded device or command lists). Only consecutive Flush and
+    // ResolveSharedResource calls can reuse a completed wait. Invalidate on every other device lookup, even
+    // for state changes: DXVK can also record work outside Draw, e.g. during resource initialization.
+    bool handoff_complete = false;
+    static Device* for_handoff(D3D10DDI_HDEVICE h) { return static_cast<Device*>(h.pDrvPrivate); }
+    static Device* for_handoff(DXGI_DDI_HDEVICE h) { return reinterpret_cast<Device*>(h); }
+    template <class H>
+    static Device* from(H h)
+    {
+        Device* d = for_handoff(h);
+        d->handoff_complete = false;
+        return d;
+    }
+    HRESULT complete_handoff();
     // Void DDIs report failure through the runtime's error callback (which may remove the device: logged).
     void set_error(HRESULT hr) const
     {
@@ -70,7 +82,7 @@ struct Device {
         return kmt.get();
     }
     // Runs the clears DXVK still holds back, before a shared surface leaves this device.
-    void flush_clears();
+    HRESULT flush_clears();
     // Waits until the GPU has done all work submitted so far.
     HRESULT wait_idle();
 };

@@ -60,6 +60,7 @@ class Run:
         self.name = self.dir.name
         self.meta = {}
         self.procs, self.threads = {}, {}
+        self.ring_waits = []  # (start, end, pid, enclosing Venus call)
         self.spans = []      # (start, end, pid, tid, name, value), guest TSC
         self.instants = []   # (t, pid, tid, name, id, value)
         self.counters = []   # (t, pid, tid, name, value)
@@ -92,6 +93,9 @@ class Run:
                     if stacks[e['tid']]:
                         t, name, v = stacks[e['tid']].pop()
                         self.spans.append((t, e['t'], e['pid'], e['tid'], name, v))
+                        if name == 'vn_relax ring seqno':
+                            stack = stacks[e['tid']]
+                            self.ring_waits.append((t, e['t'], e['pid'], stack[-1][1] if stack else '?'))
                 elif k == 'instant':
                     self.instants.append((e['t'], e['pid'], e['tid'], e['name'], e['id'], e['v']))
                 elif k == 'counter':
@@ -251,6 +255,31 @@ def summarize(run, a, b):
         rows.append((f'{proc} {name}: p50 | p99 ms', f'{pct(ms, 50):.3f} | {pct(ms, 99):.3f}'))
         rows.append((f'{proc} {name}: time %', f'{100 * sum(ms) / 1e3 / secs:.1f}'))
     out['guest spans per process (UMDs, Venus)'] = rows
+
+    # A single multi-second initialization can be invisible in both /s and p99. Attribute synchronous
+    # ring waits to the enclosing Venus call instead of treating all of them as frame submission time.
+    rows = []
+    for (proc, name), durs in sorted(by_name.items()):
+        if name in ('vn_CreateInstance', 'vn_CreateDevice', 'vn_DestroyInstance', 'vn_DestroyDevice'):
+            rows.append((f'{proc} {name}: count | max ms', f'{len(durs)} | {run.ms(max(durs)):.2f}'))
+    out['Vulkan instance and device lifetime'] = rows
+    waits = defaultdict(list)
+    for start, end, pid, call in run.ring_waits:
+        if a <= start <= b:
+            waits[(run.procs.get(pid, '?'), call)].append(run.ms(end - start))
+    out['Venus ring waits by caller (thread time)'] = [
+        (f'{proc} {call}: count | total | max ms', f'{len(ms)} | {sum(ms):.2f} | {max(ms):.2f}')
+        for (proc, call), ms in sorted(waits.items(), key=lambda kv: -sum(kv[1]))[:12]]
+
+    # Per PID: a short-lived RemoteApp may exit before the recorder names it.
+    handoffs = defaultdict(int)
+    for t, pid, _, name, _, _ in run.instants:
+        if a <= t <= b and name in ('d3d11.handoff_reused', 'd3d11.present_blt_wait', 'd3d11.present_fence_fallback'):
+            handoffs[(pid, name)] += 1
+    if handoffs:
+        out['D3D11 shared handoffs and present CPU waits'] = [
+            (f'{run.procs.get(pid, "?")} [{pid}] {name}: count', str(count))
+            for (pid, name), count in sorted(handoffs.items())]
 
     # D3D12 batches through the queue bridge.
     batches = defaultdict(dict)

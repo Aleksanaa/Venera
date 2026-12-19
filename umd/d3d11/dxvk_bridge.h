@@ -21,13 +21,25 @@ struct DeviceHandles {
     char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE] = {};
 };
 
-// A DXVK D3D11 device on the Venus ICD's GPU (the first adapter that is not a CPU), of feature level `level`, or
-// of the highest DXVK offers there, at most 11_0, if `level` is 0. Of `extensions` (device extensions DXVK has no
-// use for), those the GPU supports are enabled too.
-HRESULT create_device(PFN_vkGetInstanceProcAddr gipa, D3D_FEATURE_LEVEL level, const char* const* extensions,
-                      size_t extension_count, ID3D11Device5** out, DeviceHandles* handles);
+// Immutable answers for one DXVK GPU and process feature-level policy. No handles or runtime callbacks here.
+struct AdapterCaps {
+    D3D_FEATURE_LEVEL max_level = D3D_FEATURE_LEVEL(0);
+    D3D11_FEATURE_DATA_DOUBLES doubles{};
+    D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS compute_4x{};
+    D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
+    D3D11_FEATURE_DATA_SHADER_MIN_PRECISION_SUPPORT min_precision{};
+    D3D11_FEATURE_DATA_D3D11_OPTIONS2 options2{};
+    D3D11_FEATURE_DATA_D3D11_OPTIONS3 options3{};
+    D3D11_FEATURE_DATA_GPU_VIRTUAL_ADDRESS_SUPPORT gpuva{};
+};
 
-// Drop the cached instance outside DllMain. Live devices retain their own references.
+// A caps request (level 0) returns a private probe device on a miss and just the answers on a hit.
+// A nonzero level always creates an independent device. All calls use the same sharing extensions.
+HRESULT create_device(PFN_vkGetInstanceProcAddr gipa, D3D_FEATURE_LEVEL level, const char* const* extensions,
+                      size_t extension_count, ID3D11Device5** out, DeviceHandles* handles, AdapterCaps* caps = nullptr);
+
+// Keep the instance alive across overlapping adapter opens, dropping it outside DllMain on the last close.
+void retain_instance_cache();
 void release_instance_cache();
 
 // A texture over `image`, an image we created on the device for `desc` (see image_info), which stays ours.

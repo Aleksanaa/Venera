@@ -19,21 +19,13 @@ namespace {
 // with it. D3D10/10.1 applications on this adapter fail to create a device.
 constexpr UINT64 kSupportedVersions[] = {D3DWDDM2_0_DDI_SUPPORTED};
 
-struct Adapter {
+struct Adapter : dxvk::AdapterCaps {
     D3D10DDI_HRTADAPTER rt_adapter{};
     D3DDDI_ADAPTERCALLBACKS callbacks{};
     viogpu::AdapterInfo info{};
     PFN_vkGetInstanceProcAddr gipa = nullptr;
-    Com<ID3D11Device5> probe;   // at the highest level, for caps; null once a device has taken it
+    Com<ID3D11Device5> probe;   // only on a caps cache miss, until a device takes it
     dxvk::DeviceHandles probe_handles;
-    D3D_FEATURE_LEVEL max_level = D3D_FEATURE_LEVEL(0);
-    D3D11_FEATURE_DATA_DOUBLES doubles{};
-    D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS compute_4x{};
-    D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
-    D3D11_FEATURE_DATA_SHADER_MIN_PRECISION_SUPPORT min_precision{};
-    D3D11_FEATURE_DATA_D3D11_OPTIONS2 options2{};
-    D3D11_FEATURE_DATA_D3D11_OPTIONS3 options3{};
-    D3D11_FEATURE_DATA_GPU_VIRTUAL_ADDRESS_SUPPORT gpuva{};
 
     static Adapter* from(D3D10DDI_HADAPTER h) { return static_cast<Adapter*>(h.pDrvPrivate); }
 
@@ -43,19 +35,15 @@ struct Adapter {
         if (max_level)
             return S_OK;
         HRESULT hr = dxvk::create_device(gipa, D3D_FEATURE_LEVEL(0), kSharingExtensions, std::size(kSharingExtensions),
-                                         probe.put(), &probe_handles);
+                                         probe.put(), &probe_handles, this);
         if (FAILED(hr)) {
             VENERA_WARN("OpenAdapter10_2: no DXVK device on the Venus ICD: 0x%08lx", hr);
             return hr;
         }
-        max_level = probe->GetFeatureLevel();
-        probe->CheckFeatureSupport(D3D11_FEATURE_DOUBLES, &doubles, sizeof(doubles));
-        probe->CheckFeatureSupport(D3D11_FEATURE_D3D10_X_HARDWARE_OPTIONS, &compute_4x, sizeof(compute_4x));
-        probe->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options));
-        probe->CheckFeatureSupport(D3D11_FEATURE_SHADER_MIN_PRECISION_SUPPORT, &min_precision, sizeof(min_precision));
-        probe->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2, &options2, sizeof(options2));
-        probe->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &options3, sizeof(options3));
-        probe->CheckFeatureSupport(D3D11_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT, &gpuva, sizeof(gpuva));
+        if (!probe) {
+            VENERA_TRACE("adapter: reused DXVK caps at feature level 0x%x", max_level);
+            return S_OK;
+        }
         VENERA_TRACE("adapter: DXVK on %s, feature level 0x%x; typed UAV loads %d, ROVs %d, stencil ref %d, "
                      "conservative rasterization tier %d, tiled resources tier %d",
                      probe_handles.name, max_level, options2.TypedUAVLoadAdditionalFormats, options2.ROVsSupported,
@@ -281,6 +269,7 @@ extern "C" __declspec(dllexport) HRESULT APIENTRY OpenAdapter10_2(D3D10DDIARG_OP
         return DXGI_ERROR_UNSUPPORTED;
     }
 
+    dxvk::retain_instance_cache();
     *args->pAdapterFuncs_2 = {calc_private_device_size, create_device_ddi, close_adapter, get_supported_versions,
                               get_caps};
     args->hAdapter.pDrvPrivate = adapter;

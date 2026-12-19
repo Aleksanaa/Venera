@@ -42,13 +42,14 @@ BOOL APIENTRY flush(D3D10DDI_HDEVICE h, UINT /*context_type*/, UINT /*flags*/)
     // Another device or process may read a shared surface once this returns, ordered by nothing else: our rendering
     // runs on DXVK's Vulkan queue, which the runtime does not schedule. So complete it while there are any; without
     // them, waiting only keeps the CPU from working ahead of the GPU (games flush every frame).
-    Device* d = Device::from(h);
-    d->flush_clears();
+    Device* d = Device::for_handoff(h);
     if (!d->shared_surfaces) {
+        d->handoff_complete = false;
+        d->flush_clears();
         d->ctx->Flush();
         return TRUE;
     }
-    if (FAILED(d->wait_idle()))
+    if (FAILED(d->complete_handoff()))
         d->set_error(D3DDDIERR_DEVICEREMOVED);
     return TRUE;
 }
@@ -76,13 +77,31 @@ void APIENTRY check_deferred_context_handle_sizes(D3D10DDI_HDEVICE, UINT* count,
 
 } // namespace
 
-void Device::flush_clears()
+HRESULT Device::flush_clears()
 {
     // An interop transition ends DXVK's pass without suspending it, which runs all pending clears, not only this
     // surface's. A flush suspends the pass and keeps them.
-    if (pending_clear && FAILED(dxvk::flush_shared_clears(d3d.get(), pending_clear.get())))
-        VENERA_WARN("flush_clears: the interop transition failed");
+    if (!pending_clear)
+        return S_OK;
+    const HRESULT hr = dxvk::flush_shared_clears(d3d.get(), pending_clear.get());
+    if (FAILED(hr))
+        VENERA_WARN("flush_clears: the interop transition failed: 0x%08lx", hr);
     pending_clear = nullptr;
+    return hr;
+}
+
+HRESULT Device::complete_handoff()
+{
+    // Flush1 with an event forces a DXVK submission even on an empty command stream.
+    // A single completed wait covers all shared surfaces, not just the one being resolved.
+    if (handoff_complete && !pending_clear) {
+        trace::instant("d3d11.handoff_reused", trace::id_of(this), 0);
+        return S_OK;
+    }
+    const HRESULT clears = flush_clears();
+    const HRESULT hr = wait_idle();
+    handoff_complete = SUCCEEDED(clears) && SUCCEEDED(hr);
+    return FAILED(clears) ? clears : hr;
 }
 
 HRESULT Device::wait_idle()
@@ -99,12 +118,18 @@ HRESULT Device::wait_idle()
     // In slices, so a GPU that never finishes shows in the log rather than as a silent hang. At 6 s, once per
     // process, also where every thread is: DXVK's CS and submission threads show what holds the work back.
     static std::atomic<bool> stacks_logged{false};
-    for (unsigned waited = 2; WaitForSingleObject(idle_event, 2000) == WAIT_TIMEOUT; waited += 2) {
+    for (unsigned waited = 2;; waited += 2) {
+        const DWORD result = WaitForSingleObject(idle_event, 2000);
+        if (result == WAIT_OBJECT_0)
+            return S_OK;
+        if (result != WAIT_TIMEOUT) {
+            VENERA_WARN("wait_idle: event wait failed: 0x%08lx", result);
+            return E_FAIL;
+        }
         VENERA_WARN("wait_idle: rendering not finished after %us", waited);
         if (waited == 6 && !stacks_logged.exchange(true))
             log_thread_stacks("wait_idle stalled");
     }
-    return S_OK;
 }
 
 HRESULT create_device(D3D10DDIARG_CREATEDEVICE& args, const viogpu::AdapterInfo& info, PFN_vkGetInstanceProcAddr gipa,
