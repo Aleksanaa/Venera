@@ -436,8 +436,11 @@ HRESULT present_allocations(Device& d, D3DKMT_HANDLE src, D3DKMT_HANDLE dst, voi
     // context waits for it on the GPU where it can, else we wait here.
     d.flush_clears();
     HRESULT hr = blt ? E_NOTIMPL : wait_for_rendering_on_gpu(d);
-    if (FAILED(hr))
+    if (FAILED(hr)) {
+        trace::instant(blt ? "d3d11.present_blt_wait" : "d3d11.present_fence_fallback", trace::id_of(&d),
+                       static_cast<UINT>(hr));
         hr = d.wait_idle();
+    }
     if (FAILED(hr))
         return hr;
     return present_callback(d, src, dst, dxgi_context);
@@ -697,13 +700,12 @@ HRESULT APIENTRY query_resource_residency(DXGI_DDI_ARG_QUERYRESOURCERESIDENCY* a
 
 HRESULT APIENTRY resolve_shared_resource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE* a)
 {
-    Device& d = *Device::from(a->hDevice);
+    Device& d = *Device::for_handoff(a->hDevice);
     ResourceObject* r = ResourceObject::from(a->hResource);
     // ReleaseSync and GetDC reach this boundary without an application Flush.
     // The runtime's context cannot order work submitted on DXVK's own device.
-    d.flush_clears();
-    VENERA_TRACE("ResolveSharedResource: allocation 0x%x: complete rendering before handoff", r->allocation);
-    return d.wait_idle();
+    VENERA_VERBOSE("ResolveSharedResource: allocation 0x%x: complete rendering before handoff", r->allocation);
+    return d.complete_handoff();
 }
 
 // Nothing is ever discarded: offered resources keep their memory.

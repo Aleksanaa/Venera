@@ -42,6 +42,10 @@ namespace {
 
 std::mutex g_lock;
 Rc<DxvkInstance> g_instance;
+size_t g_open_adapters = 0;
+AdapterCaps g_caps;
+D3D_FEATURE_LEVEL g_caps_policy{};
+bool g_extensions_enabled = false;
 
 // The process's DXVK instance on the Venus ICD, created on first use.
 Rc<DxvkInstance> instance(PFN_vkGetInstanceProcAddr gipa)
@@ -86,32 +90,43 @@ void init_settings()
 }
 
 HRESULT create_device(PFN_vkGetInstanceProcAddr gipa, D3D_FEATURE_LEVEL level, const char* const* extensions,
-                      size_t extension_count, ID3D11Device5** out, DeviceHandles* handles)
+                      size_t extension_count, ID3D11Device5** out, DeviceHandles* handles, AdapterCaps* caps)
 {
     *out = nullptr;
     std::lock_guard g(g_lock);
     try {
+        // The process may have loaded Direct2D since its last OpenAdapter. Never reuse the higher caps then.
+        if (caps && g_caps.max_level && g_caps_policy == process_max_level()) {
+            *caps = g_caps;
+            return S_OK;
+        }
         Rc<DxvkInstance> inst = instance(gipa);
         Rc<DxvkAdapter> adapter = gpu(inst);
         if (adapter == nullptr) {
             VENERA_WARN("dxvk: no GPU adapter on the Venus ICD");
             return DXGI_ERROR_UNSUPPORTED;
         }
-        // Only those the GPU has: DXVK fails device creation over any extension it asks for in vain.
-        const Rc<vk::InstanceFn> vki = inst->vki();
-        uint32_t count = 0;
-        vki->vkEnumerateDeviceExtensionProperties(adapter->handle(), nullptr, &count, nullptr);
-        std::vector<VkExtensionProperties> available(count);
-        vki->vkEnumerateDeviceExtensionProperties(adapter->handle(), nullptr, &count, available.data());
-        DxvkExtensionList extra;
-        for (size_t i = 0; i < extension_count; i++)
-            for (const auto& e : available)
-                if (!std::strcmp(e.extensionName, extensions[i]))
-                    extra.push_back(vk::makeExtension(extensions[i]));
-        adapter->enableExtensions(extra);
+        // enableExtensions appends to the adapter's list. Install the fixed sharing list just once per instance.
+        if (!g_extensions_enabled) {
+            const Rc<vk::InstanceFn> vki = inst->vki();
+            uint32_t count = 0;
+            if (vki->vkEnumerateDeviceExtensionProperties(adapter->handle(), nullptr, &count, nullptr) != VK_SUCCESS)
+                return E_FAIL;
+            std::vector<VkExtensionProperties> available(count);
+            if (vki->vkEnumerateDeviceExtensionProperties(adapter->handle(), nullptr, &count, available.data()) != VK_SUCCESS)
+                return E_FAIL;
+            DxvkExtensionList extra;
+            for (size_t i = 0; i < extension_count; i++)
+                for (const auto& e : available)
+                    if (!std::strcmp(e.extensionName, extensions[i]))
+                        extra.push_back(vk::makeExtension(extensions[i]));
+            adapter->enableExtensions(extra);
+            g_extensions_enabled = true;
+        }
 
         Rc<DxvkDevice> device = adapter->createDevice();
-        const D3D_FEATURE_LEVEL max = std::min(D3D11Device::GetMaxFeatureLevel(*device), process_max_level());
+        const auto policy = process_max_level();
+        const D3D_FEATURE_LEVEL max = std::min(D3D11Device::GetMaxFeatureLevel(*device), policy);
         if (!level)
             level = max;
         if (level > max) {
@@ -123,6 +138,25 @@ HRESULT create_device(PFN_vkGetInstanceProcAddr gipa, D3D_FEATURE_LEVEL level, c
         HRESULT hr = dxgi->QueryInterface(__uuidof(ID3D11Device5), reinterpret_cast<void**>(out));
         if (FAILED(hr))
             return hr;
+        if (caps) {
+            auto* probe = *out;
+            caps->max_level = probe->GetFeatureLevel();
+            auto query = [probe](D3D11_FEATURE feature, auto& value) {
+                return SUCCEEDED(probe->CheckFeatureSupport(feature, &value, sizeof(value)));
+            };
+            // Preserve individual answers even if a query fails, but don't cache an incomplete probe.
+            bool complete = query(D3D11_FEATURE_DOUBLES, caps->doubles);
+            complete &= query(D3D11_FEATURE_D3D10_X_HARDWARE_OPTIONS, caps->compute_4x);
+            complete &= query(D3D11_FEATURE_D3D11_OPTIONS, caps->options);
+            complete &= query(D3D11_FEATURE_SHADER_MIN_PRECISION_SUPPORT, caps->min_precision);
+            complete &= query(D3D11_FEATURE_D3D11_OPTIONS2, caps->options2);
+            complete &= query(D3D11_FEATURE_D3D11_OPTIONS3, caps->options3);
+            complete &= query(D3D11_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT, caps->gpuva);
+            if (complete) {
+                g_caps = *caps;
+                g_caps_policy = policy;
+            }
+        }
         handles->instance = inst->vki()->instance();
         handles->physical = adapter->handle();
         handles->device = device->handle();
@@ -134,9 +168,19 @@ HRESULT create_device(PFN_vkGetInstanceProcAddr gipa, D3D_FEATURE_LEVEL level, c
     }
 }
 
+void retain_instance_cache()
+{
+    std::lock_guard g(g_lock);
+    ++g_open_adapters;
+}
+
 void release_instance_cache()
 {
     std::lock_guard g(g_lock);
+    if (--g_open_adapters)
+        return;
+    g_caps = {};
+    g_extensions_enabled = false;
     g_instance = nullptr;
 }
 
