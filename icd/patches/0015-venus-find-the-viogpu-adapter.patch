@@ -1,0 +1,288 @@
+From: venera_d3d12
+Subject: venus: find the viogpu adapter instead of trusting the primary HDC
+
+Use the primary HDC as the fast path, but validate its private adapter info.
+If its KMD-reported LUID differs, reopen by that LUID and validate again.
+Otherwise enumerate adapters, use the handles returned by D3DKMTEnumAdapters2,
+and select the handle whose private info identifies viogpu and whose nonzero
+KMD LUID matches. Close every non-selected returned handle.
+
+--- a/src/virtio/vulkan/vn_renderer_d3dkmt.c
++++ b/src/virtio/vulkan/vn_renderer_d3dkmt.c
+@@ -169,6 +169,8 @@
+    PFND3DKMT_OPENRESOURCE pfnOpenResource;
+ #endif
+    PFND3DKMT_OPENADAPTERFROMHDC pfnOpenAdapterFromHdc;
++   PFND3DKMT_OPENADAPTERFROMLUID pfnOpenAdapterFromLuid;
++   PFND3DKMT_ENUMADAPTERS2 pfnEnumAdapters2;
+    PFND3DKMT_CLOSEADAPTER pfnCloseAdapter;
+    D3DKMT_HANDLE hAdapter;
+    LUID adapter_luid;
+@@ -1063,6 +1065,12 @@
+    gpu->pfnOpenAdapterFromHdc =
+       (PFND3DKMT_OPENADAPTERFROMHDC)GetProcAddress(gpu->gdi32,
+                                                    "D3DKMTOpenAdapterFromHdc");
++   gpu->pfnOpenAdapterFromLuid =
++      (PFND3DKMT_OPENADAPTERFROMLUID)GetProcAddress(
++         gpu->gdi32, "D3DKMTOpenAdapterFromLuid");
++   gpu->pfnEnumAdapters2 =
++      (PFND3DKMT_ENUMADAPTERS2)GetProcAddress(
++         gpu->gdi32, "D3DKMTEnumAdapters2");
+    gpu->pfnCloseAdapter = (PFND3DKMT_CLOSEADAPTER)GetProcAddress(
+       gpu->gdi32, "D3DKMTCloseAdapter");
+
+@@ -1116,6 +1124,8 @@
+    gpu->pfnOpenResourceFromNtHandle = NULL;
+    gpu->pfnQueryResourceInfoFromNtHandle = NULL;
+    gpu->pfnOpenAdapterFromHdc = NULL;
++   gpu->pfnOpenAdapterFromLuid = NULL;
++   gpu->pfnEnumAdapters2 = NULL;
+    gpu->pfnCloseAdapter = NULL;
+ }
+
+@@ -2185,6 +2195,147 @@
+    return VK_ERROR_INITIALIZATION_FAILED;
+ }
+
++/* Find the virtio-win viogpu adapter among the system's adapters. The
++ * process's primary HDC does not always name it: in an RDP session the HDC
++ * can name the Microsoft Remote Display Adapter instead. Identify the
++ * virtio-win adapter by the KMD's private adapter info.
++ */
++static NTSTATUS
++virtgpu_find_viogpu_adapter(struct virtgpu *gpu, D3DKMT_HANDLE *out_adapter,
++                            LUID *out_luid, VIOGPU_ADAPTERINFO *out_info)
++{
++   HDC hdc = GetDC(NULL);
++   if (hdc && gpu->pfnOpenAdapterFromHdc) {
++      D3DKMT_OPENADAPTERFROMHDC open = {0};
++      open.hDc = hdc;
++      NTSTATUS st = gpu->pfnOpenAdapterFromHdc(&open);
++      ReleaseDC(NULL, hdc);
++      if (NT_SUCCESS(st)) {
++         VIOGPU_ADAPTERINFO info = {0};
++         D3DKMT_QUERYADAPTERINFO q = {0};
++         q.hAdapter = open.hAdapter;
++         q.Type = KMTQAITYPE_UMDRIVERPRIVATE;
++         q.pPrivateDriverData = &info;
++         q.PrivateDriverDataSize = sizeof(info);
++         if (NT_SUCCESS(gpu->pfnQueryAdapterInfo(&q)) &&
++             info.IamVioGPU == VIOGPU_IAM) {
++            const bool kmd_luid_is_set =
++               info.AdapterLuid.HighPart || info.AdapterLuid.LowPart;
++            const bool luid_matches =
++               info.AdapterLuid.HighPart == open.AdapterLuid.HighPart &&
++               info.AdapterLuid.LowPart == open.AdapterLuid.LowPart;
++            if (!kmd_luid_is_set || luid_matches) {
++               *out_adapter = open.hAdapter;
++               *out_luid = open.AdapterLuid;
++               *out_info = info;
++               return 0;
++            }
++
++            /* The HDC handle reported viogpu, but its LUID is not the KMD's
++             * adapter LUID. Reopen using the KMD LUID, then query that handle
++             * again so the selected handle is validated, not merely assumed.
++             */
++            if (gpu->pfnOpenAdapterFromLuid) {
++               D3DKMT_OPENADAPTERFROMLUID reopen = {0};
++               reopen.AdapterLuid = info.AdapterLuid;
++               if (NT_SUCCESS(gpu->pfnOpenAdapterFromLuid(&reopen))) {
++                  VIOGPU_ADAPTERINFO reopened_info = {0};
++                  q.hAdapter = reopen.hAdapter;
++                  q.pPrivateDriverData = &reopened_info;
++                  NTSTATUS query_status = gpu->pfnQueryAdapterInfo(&q);
++                  const bool reopened_luid_is_set =
++                     reopened_info.AdapterLuid.HighPart ||
++                     reopened_info.AdapterLuid.LowPart;
++                  const bool reopened_luid_matches =
++                     reopened_info.AdapterLuid.HighPart ==
++                        reopen.AdapterLuid.HighPart &&
++                     reopened_info.AdapterLuid.LowPart ==
++                        reopen.AdapterLuid.LowPart;
++                  if (NT_SUCCESS(query_status) &&
++                      reopened_info.IamVioGPU == VIOGPU_IAM &&
++                      (!reopened_luid_is_set || reopened_luid_matches)) {
++                     D3DKMT_CLOSEADAPTER close = {0};
++                     close.hAdapter = open.hAdapter;
++                     gpu->pfnCloseAdapter(&close);
++                     *out_adapter = reopen.hAdapter;
++                     *out_luid = reopen.AdapterLuid;
++                     *out_info = reopened_info;
++                     return 0;
++                  }
++                  D3DKMT_CLOSEADAPTER close = {0};
++                  close.hAdapter = reopen.hAdapter;
++                  gpu->pfnCloseAdapter(&close);
++               }
++            }
++         }
++         D3DKMT_CLOSEADAPTER close = {0};
++         close.hAdapter = open.hAdapter;
++         gpu->pfnCloseAdapter(&close);
++      }
++   } else if (hdc) {
++      ReleaseDC(NULL, hdc);
++   }
++
++   if (!gpu->pfnEnumAdapters2)
++      return (NTSTATUS)-1;
++
++   D3DKMT_ENUMADAPTERS2 ea = {0};
++   NTSTATUS status = gpu->pfnEnumAdapters2(&ea);
++   if (!NT_SUCCESS(status) || !ea.NumAdapters)
++      return NT_SUCCESS(status) ? (NTSTATUS)-1 : status;
++
++   D3DKMT_ADAPTERINFO *adapters =
++      calloc(ea.NumAdapters, sizeof(*adapters));
++   if (!adapters)
++      return (NTSTATUS)-1;
++   ea.pAdapters = adapters;
++   status = gpu->pfnEnumAdapters2(&ea);
++   if (!NT_SUCCESS(status) || !ea.NumAdapters) {
++      free(adapters);
++      return NT_SUCCESS(status) ? (NTSTATUS)-1 : status;
++   }
++
++   D3DKMT_HANDLE selected_adapter = 0;
++   LUID selected_luid = {0};
++   VIOGPU_ADAPTERINFO selected_info = {0};
++   for (ULONG i = 0; i < ea.NumAdapters; i++) {
++      D3DKMT_HANDLE adapter = adapters[i].hAdapter;
++      if (!adapter)
++         continue;
++      VIOGPU_ADAPTERINFO info = {0};
++      D3DKMT_QUERYADAPTERINFO q = {0};
++      q.hAdapter = adapter;
++      q.Type = KMTQAITYPE_UMDRIVERPRIVATE;
++      q.pPrivateDriverData = &info;
++      q.PrivateDriverDataSize = sizeof(info);
++      const bool query_succeeded =
++         NT_SUCCESS(gpu->pfnQueryAdapterInfo(&q));
++      const bool kmd_luid_is_set =
++         info.AdapterLuid.HighPart || info.AdapterLuid.LowPart;
++      const bool luid_matches =
++         info.AdapterLuid.HighPart == adapters[i].AdapterLuid.HighPart &&
++         info.AdapterLuid.LowPart == adapters[i].AdapterLuid.LowPart;
++      if (!selected_adapter && query_succeeded &&
++          info.IamVioGPU == VIOGPU_IAM &&
++          (!kmd_luid_is_set || luid_matches)) {
++         selected_adapter = adapter;
++         selected_luid = adapters[i].AdapterLuid;
++         selected_info = info;
++      } else {
++         D3DKMT_CLOSEADAPTER close = {0};
++         close.hAdapter = adapter;
++         gpu->pfnCloseAdapter(&close);
++      }
++   }
++   free(adapters);
++   if (!selected_adapter)
++      return (NTSTATUS)-1;
++   *out_adapter = selected_adapter;
++   *out_luid = selected_luid;
++   *out_info = selected_info;
++   return 0;
++}
++
+ static VkResult
+ virtgpu_open(struct virtgpu *gpu)
+ {
+@@ -2193,60 +2344,30 @@
+       return VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+-   HDC hdc = GetDC(NULL);
+-   if (!hdc) {
+-      vn_log(gpu->instance, "failed to get primary HDC");
++   D3DKMT_HANDLE adapter = 0;
++   LUID luid = {0};
++   VIOGPU_ADAPTERINFO info;
++   NTSTATUS status = virtgpu_find_viogpu_adapter(gpu, &adapter, &luid, &info);
++   if (!NT_SUCCESS(status)) {
++      vn_log(gpu->instance, "failed to open a viogpu adapter");
+       virtgpu_unload_d3dkmt(gpu);
+       return VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+-   D3DKMT_OPENADAPTERFROMHDC open = {0};
+-   open.hDc = hdc;
+-   NTSTATUS status = gpu->pfnOpenAdapterFromHdc(&open);
+-   ReleaseDC(NULL, hdc);
+-
+-   if (!NT_SUCCESS(status)) {
+-      vn_log(gpu->instance, "failed to open primary adapter");
+-      virtgpu_unload_d3dkmt(gpu);
+-      return VK_ERROR_INITIALIZATION_FAILED;
+-   }
+-
+    D3DKMT_CREATEDEVICE create = {0};
+-   create.hAdapter = open.hAdapter;
++   create.hAdapter = adapter;
+    status = gpu->pfnCreateDevice(&create);
+-
+    if (!NT_SUCCESS(status)) {
+       vn_log(gpu->instance, "failed to create D3DKMT device");
+       D3DKMT_CLOSEADAPTER close = {0};
+-      close.hAdapter = open.hAdapter;
++      close.hAdapter = adapter;
+       gpu->pfnCloseAdapter(&close);
+       virtgpu_unload_d3dkmt(gpu);
+       return VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+-   VIOGPU_ADAPTERINFO info;
+-   memset(&info, 0, sizeof(info));
+-   D3DKMT_QUERYADAPTERINFO query = {0};
+-   query.hAdapter = open.hAdapter;
+-   query.Type = KMTQAITYPE_UMDRIVERPRIVATE;
+-   query.pPrivateDriverData = &info;
+-   query.PrivateDriverDataSize = sizeof(info);
+-   status = gpu->pfnQueryAdapterInfo(&query);
+-
+-   if (!NT_SUCCESS(status) || info.IamVioGPU != VIOGPU_IAM) {
+-      vn_log(gpu->instance, "primary adapter is not virtio-win viogpu");
+-      D3DKMT_DESTROYDEVICE destroy = {0};
+-      destroy.hDevice = create.hDevice;
+-      gpu->pfnDestroyDevice(&destroy);
+-      D3DKMT_CLOSEADAPTER close = {0};
+-      close.hAdapter = open.hAdapter;
+-      gpu->pfnCloseAdapter(&close);
+-      virtgpu_unload_d3dkmt(gpu);
+-      return VK_ERROR_INITIALIZATION_FAILED;
+-   }
+-
+-   gpu->hAdapter = open.hAdapter;
+-   gpu->adapter_luid = open.AdapterLuid;
++   gpu->hAdapter = adapter;
++   gpu->adapter_luid = luid;
+    gpu->hDevice = create.hDevice;
+    gpu->adapter_info = info;
+    gpu->has_primary = true;
+@@ -2255,7 +2376,9 @@
+    gpu->render_major = 0;
+    gpu->render_minor = 0;
+    if (VN_DEBUG(INIT))
+-      vn_log(gpu->instance, "using primary virtio-win adapter");
++      vn_log(gpu->instance,
++             "using viogpu adapter %08lx:%08lx",
++             (unsigned long)luid.HighPart, (unsigned long)luid.LowPart);
+
+    return VK_SUCCESS;
+ }
+--- a/src/virtio/wddm/viogpu_wddm_driver.h
++++ b/src/virtio/wddm/viogpu_wddm_driver.h
+@@ -56,9 +56,12 @@
+         UINT has_resource_assign_uuid : 1;
+         UINT has_context_init : 1;
+         UINT requires_explicit_residency : 1;
+-        UINT Reserved : 25;
++        UINT supports_allocation_alias : 1;
++        UINT Reserved : 24;
+     } Flags;
+     ULONGLONG SupportedCapsetIDs;
++    LUID AdapterLuid;
++    ULONGLONG HostVisibleSize;
+ } VIOGPU_ADAPTERINFO;
+
+ // ================= ESCAPES
