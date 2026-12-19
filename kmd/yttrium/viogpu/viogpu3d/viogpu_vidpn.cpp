@@ -389,7 +389,22 @@ NTSTATUS VioGpuVidPN::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_MODE *pSou
 {
     PAGED_CODE();
 
-    NTSTATUS Status = STATUS_SUCCESS;
+    // Check the requested surface before modifying the active source, including its pitch.
+    const auto &size = pSourceMode->Format.Graphics.PrimSurfSize;
+    USHORT modeIndex = 0;
+    const auto count = GetModeCount();
+    for (; modeIndex < count; ++modeIndex)
+    {
+        const VIDEO_MODE_INFORMATION &mode = m_ModeInfo[modeIndex];
+        if (size.cx == mode.VisScreenWidth && size.cy == mode.VisScreenHeight)
+            break;
+    }
+    if (modeIndex == count)
+    {
+        DbgPrint(TRACE_LEVEL_ERROR,
+                 ("%s unsupported source mode %ux%u requested by the OS\n", __FUNCTION__, size.cx, size.cy));
+        return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
+    }
 
     CURRENT_MODE *pCurrentMode = &m_CurrentModes[pPath->VidPnSourceId];
     DbgPrint(TRACE_LEVEL_FATAL,
@@ -407,25 +422,10 @@ NTSTATUS VioGpuVidPN::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_MODE *pSou
     pCurrentMode->DispInfo.Pitch = pSourceMode->Format.Graphics.PrimSurfSize.cx *
                                    BPPFromPixelFormat(pCurrentMode->DispInfo.ColorFormat) / BITS_PER_BYTE;
 
+    pCurrentMode->Flags.FullscreenPresent = TRUE;
+    NTSTATUS Status = SetCurrentMode(m_ModeNumbers[modeIndex], pCurrentMode);
     if (NT_SUCCESS(Status))
-    {
-        pCurrentMode->Flags.FullscreenPresent = TRUE;
-        for (USHORT ModeIndex = 0; ModeIndex < GetModeCount(); ++ModeIndex)
-        {
-            PVIDEO_MODE_INFORMATION pModeInfo = &m_ModeInfo[ModeIndex];
-            if (pCurrentMode->DispInfo.Width == pModeInfo->VisScreenWidth &&
-                pCurrentMode->DispInfo.Height == pModeInfo->VisScreenHeight)
-            {
-                Status = SetCurrentMode(m_ModeNumbers[ModeIndex], pCurrentMode);
-                if (NT_SUCCESS(Status))
-                {
-                    m_CurrentModeIndex = ModeIndex;
-                }
-                break;
-            }
-        }
-    }
-
+        m_CurrentModeIndex = modeIndex;
     return Status;
 }
 
