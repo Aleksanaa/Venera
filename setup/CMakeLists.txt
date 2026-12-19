@@ -16,7 +16,7 @@ set(payload "${VENERA_KMD_SYS}" "${VENERA_ICD_DIR}/venera_vulkan_virtio.dll" "${
     "${VENERA_ICD_DIR}/venera_vulkan_virtio_32.dll" "${VENERA_ICD_DIR}/viogpu_wgl_32.dll"
     "${CMAKE_SOURCE_DIR}/pkg/venera_vulkan_virtio.json" "${CMAKE_SOURCE_DIR}/pkg/venera_vulkan_virtio_32.json"
     $<TARGET_FILE:venera_d3d11> $<TARGET_FILE:venera_d3d12> ${VENERA_UMD32_DLLS}
-    $<TARGET_FILE:vgpusrv> $<TARGET_FILE:viogpuap>
+    $<TARGET_FILE:vgpusrv> $<TARGET_FILE:viogpuap> $<TARGET_FILE:railcorners>
     $<TARGET_FILE:venera-panel> $<TARGET_FILE:venera-panel-com>)
 foreach(f "${VENERA_KMD_SYS}" "${VENERA_ICD_DIR}/venera_vulkan_virtio.dll"
           "${VENERA_ICD_DIR}/venera_vulkan_virtio_32.dll")

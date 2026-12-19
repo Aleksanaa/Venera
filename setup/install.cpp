@@ -529,16 +529,19 @@ std::wstring start_menu_dir()
     return known_folder(FOLDERID_CommonPrograms) + L"\\Venera";
 }
 
-// Copies the control panel out of the unpacked package. A running panel holds its executable open, in which case the
-// new one replaces it at the next boot.
-void install_panel(const std::wstring& staging)
+constexpr wchar_t kRailHelper[] = L"railcorners.exe";
+constexpr wchar_t kRunKey[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t kRailEntry[] = L"VeneraRailCorners";
+
+// Install the panel and RemoteApp helper. Replace any in-use executable at the next boot.
+void install_panel_and_helper(const std::wstring& staging)
 {
     std::wstring dir = install_dir();
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec)
         fail(L"Creating " + dir + L" failed", ec.value());
-    for (const wchar_t* name : {kPanelExe, kPanelCom}) {
+    for (const wchar_t* name : {kPanelExe, kPanelCom, kRailHelper}) {
         std::wstring from = staging + L"\\" + name;
         std::wstring to = dir + L"\\" + name;
         if (CopyFileW(from.c_str(), to.c_str(), FALSE)) {
@@ -552,7 +555,7 @@ void install_panel(const std::wstring& staging)
         if (!CopyFileW(from.c_str(), pending.c_str(), FALSE) ||
             !MoveFileExW(pending.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_DELAY_UNTIL_REBOOT))
             fail(L"Installing " + to + L" at the next reboot failed", GetLastError());
-        log(L"Installing " + to + L" at the next reboot: the running control panel holds it");
+        log(L"Installing " + to + L" at the next reboot: the running program holds it");
     }
 }
 
@@ -751,7 +754,13 @@ bool install(const SystemState& state, const std::wstring& version, const Progre
     progress(82, L"Removing what earlier vgd builds left");
     remove_old_vgd();
     progress(85, L"Installing the control panel");
-    install_panel(dir);
+    install_panel_and_helper(dir);
+    // Windows processes Run on RemoteApp logon too. The helper checks the session before installing any hook.
+    const std::wstring command = L"\"" + install_dir() + L"\\" + kRailHelper + L"\"";
+    LSTATUS error = RegSetKeyValueW(HKEY_LOCAL_MACHINE, kRunKey, kRailEntry, REG_SZ, command.c_str(),
+                                    (command.size() + 1) * sizeof(wchar_t));
+    if (error != ERROR_SUCCESS)
+        fail(L"Registering the RemoteApp helper failed", error);
     progress(90, L"Adding the control panel to the Start menu and the desktop's menu");
     create_shortcuts();
     progress(95, L"Scheduling the removal of the drivers it replaces at the next boot");
@@ -795,6 +804,9 @@ bool uninstall(const Progress& progress)
     progress(55, L"Removing the signing certificate");
     remove_certs(kCertSubject);
     progress(70, L"Removing the Apps & features entry");
+    const LSTATUS removeHelper = RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, kRunKey, kRailEntry);
+    if (removeHelper != ERROR_SUCCESS && removeHelper != ERROR_FILE_NOT_FOUND && removeHelper != ERROR_PATH_NOT_FOUND)
+        fail(L"Removing the RemoteApp helper login entry failed", removeHelper);
     unregister_product();
     progress(75, L"Removing the control panel's shortcuts");
     remove_shortcuts();
