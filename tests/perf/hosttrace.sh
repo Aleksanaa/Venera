@@ -37,7 +37,11 @@ echo > "$t/trace"
 echo x86-tsc > "$t/trace_clock"
 echo 16384 > "$t/buffer_size_kb"
 echo 0 > "$t/events/enable"
-echo 1 > "$t/events/gpu_scheduler/enable"
+if [ -e "$t/events/gpu_scheduler/enable" ]; then
+    echo 1 > "$t/events/gpu_scheduler/enable"
+else
+    echo "hosttrace: gpu_scheduler tracepoints unavailable; using driver and thread scheduling events" >&2
+fi
 for e in amdgpu_cs_ioctl amdgpu_sched_run_job; do
     [ -e "$t/events/amdgpu/$e/enable" ] && echo 1 > "$t/events/amdgpu/$e/enable"
 done

@@ -2,7 +2,7 @@
 # Test install of our driver package through the installer the build makes (setup/venera-setup.exe), plus what tests
 # need.
 #   Install   : run the installer silently (it installs or updates the package and removes the drivers it replaces),
-#               then set the UMDs' logging up (reboot after)
+#               then set the UMDs' logging up and stage the panel and RemoteApp benchmark (reboot after)
 #   Probe     : run the control panel's tests (venera-panel /test, -Test picks them) with VENERA_LOG set and show the
 #               log
 #   Uninstall : run the installer's uninstall; the device falls back to Microsoft's basic display driver (reboot after)
@@ -118,6 +118,7 @@ switch ($Action) {
         foreach ($ext in 'exe', 'com') {
             Copy-Item (Find-BuildFile "panel\venera-panel.$ext") (Join-Path $Work "venera-panel.$ext") -Force
         }
+        Copy-Item (Find-BuildFile 'tests\win\railbench.exe') (Join-Path $Work 'railbench.exe') -Force
         Show-Status
         Write-Host ''
         Write-Host "Installed $ver. Reboot, then run:  .\venera-test.ps1 Probe -Test all" -ForegroundColor Green

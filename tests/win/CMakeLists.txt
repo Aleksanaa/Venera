@@ -17,7 +17,7 @@ target_link_libraries(vkdeviceprobe PRIVATE venera-vulkan-headers)
 target_link_options(vkdeviceprobe PRIVATE -static -static-libgcc -static-libstdc++)
 
 # The guest scripts next to the probes, so a copy of build/ is all the guest needs (they find the rest from there).
-foreach(script venera-test.ps1 kmt-trace.wds)
+foreach(script venera-test.ps1 kmt-trace.wds rdp-interval.ps1)
   configure_file(${script} ${script} COPYONLY)
 endforeach()
 
@@ -30,8 +30,14 @@ target_link_libraries(d3d11caps PRIVATE d3d11 dxgi dxguid)
 target_link_options(d3d11caps PRIVATE -static -static-libgcc -static-libstdc++)
 
 add_executable(uibench uibench.cpp)
-target_link_libraries(uibench PRIVATE dwmapi winmm user32 gdi32)
+target_link_libraries(uibench PRIVATE d3d11 dwmapi winmm user32 gdi32)
 target_link_options(uibench PRIVATE -static -static-libgcc -static-libstdc++)
+
+# A dedicated RemoteApp target: no app-command-line forwarding is needed to measure D3D11 presents.
+add_executable(railbench uibench.cpp)
+target_compile_definitions(railbench PRIVATE VENERA_RAILBENCH_ONLY)
+target_link_libraries(railbench PRIVATE d3d11 dwmapi winmm user32 gdi32)
+target_link_options(railbench PRIVATE -static -static-libgcc -static-libstdc++)
 
 # Records performance traces (tests/perf/vtrace.py drives it).
 add_executable(venera-trace venera-trace.cpp)
