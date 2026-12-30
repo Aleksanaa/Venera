@@ -555,6 +555,10 @@ HRESULT present_surface(const DXGI_DDI_ARG_PRESENT& a, UINT dirty_rects)
                      "0x%08lx",
                      n, src, a.SrcSubResourceIndex, dst, a.DstSubResourceIndex, a.Flags.Value,
                      static_cast<int>(a.FlipInterval), dirty_rects, hr);
+    // The runtime destroys objects that were released while bound only when the driver tells it that work was submitted
+    // (it hooked pfnRenderCb for that before D3D11, and we never call that one). Without this they pile up until the
+    // application flushes. Last, because it calls back into our destroy DDIs.
+    d.um.pfnPerformAmortizedProcessingCb(d.rt_core_layer);
     return hr;
 }
 
